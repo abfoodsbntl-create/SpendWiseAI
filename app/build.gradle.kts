@@ -1,4 +1,3 @@
-
 import java.util.Properties
 
 plugins {
@@ -9,13 +8,14 @@ plugins {
 
 val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
-    if (file.exists()) {
-        file.inputStream().use { load(it) }
-    }
+    if (file.exists()) file.inputStream().use { load(it) }
 }
 
-val supabaseUrl = localProperties.getProperty("https://ncjdlgctdrhiahvwmefc.supabase.co", "")
-val supabaseKey = localProperties.getProperty("sb_publishable_5bu2x-0Pt_9hgefeNo6XJA_IrLZL64u", "")
+// A Supabase publishable (formerly anon) key is intended for client apps. Never put a
+// service-role key in the APK; all data access is constrained by database RLS policies.
+fun String.asBuildConfigLiteral() = "\"${replace("\\", "\\\\").replace("\"", "\\\"")}\""
+val supabaseUrl = localProperties.getProperty("supabase.url", System.getenv("SUPABASE_URL") ?: "")
+val supabasePublishableKey = localProperties.getProperty("supabase.publishableKey", System.getenv("SUPABASE_PUBLISHABLE_KEY") ?: "")
 
 android {
     namespace = "com.spendwise.ai"
@@ -27,52 +27,29 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
-
-        buildConfigField(
-            "String",
-            "SUPABASE_URL",
-            "\"$supabaseUrl\""
-        )
-
-        buildConfigField(
-            "String",
-            "SUPABASE_PUBLISHABLE_KEY",
-            "\"$supabaseKey\""
-        )
+        buildConfigField("String", "SUPABASE_URL", supabaseUrl.asBuildConfigLiteral())
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", supabasePublishableKey.asBuildConfigLiteral())
     }
 
-    buildFeatures {
-        buildConfig = true
-    }
+    buildFeatures { buildConfig = true }
 
     buildTypes {
-        debug {
-            applicationIdSuffix = ".debug"
-        }
-
-        release {
-            isMinifyEnabled = false
-        }
+        debug { applicationIdSuffix = ".debug" }
+        release { isMinifyEnabled = false }
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-
-    kotlinOptions {
-        jvmTarget = "17"
-    }
+    kotlinOptions { jvmTarget = "17" }
 }
 
 dependencies {
-    implementation(
-        platform("io.github.jan-tennert.supabase:bom:3.5.0")
-    )
-
+    implementation(platform("io.github.jan-tennert.supabase:bom:3.5.0"))
     implementation("io.github.jan-tennert.supabase:auth-kt")
     implementation("io.github.jan-tennert.supabase:postgrest-kt")
     implementation("io.github.jan-tennert.supabase:storage-kt")
-
     implementation("io.ktor:ktor-client-android:3.0.3")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }
