@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Stylized rupee mark and rising chart; transparency is intentional for adaptive icons. -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#48E0A4"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M29,28 L74,28 M29,40 L63,40 M37,41 C38,53 48,60 65,60 L71,60 M69,60 L44,83 M57,82 L71,70 L80,75 L96,53" />
+    <path
+        android:fillColor="#48E0A4"
+        android:pathData="M92,53 L97,48 L99,58 Z" />
+</vector>
