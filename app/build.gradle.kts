@@ -14,8 +14,8 @@ val localProperties = Properties().apply {
     }
 }
 
-val supabaseUrl = localProperties.getProperty("SUPABASE_URL", "")
-val supabaseKey = localProperties.getProperty("SUPABASE_PUBLISHABLE_KEY", "")
+val supabaseUrl = localProperties.getProperty("https://ncjdlgctdrhiahvwmefc.supabase.co", "")
+val supabaseKey = localProperties.getProperty("sb_publishable_5bu2x-0Pt_9hgefeNo6XJA_IrLZL64u", "")
 
 android {
     namespace = "com.spendwise.ai"
