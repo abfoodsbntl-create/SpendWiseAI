@@ -1,0 +1,2 @@
+# SpendWiseAI
+AI Expense Tracker
