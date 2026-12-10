@@ -242,7 +242,7 @@ class MainActivity : Activity() {
 
     private fun entryDialog(kind: String, suggestedTitle: String = "", suggestedAmount: Double? = null) {
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(10), dp(22), 0) }
-        val titleInput = EditText(this).apply { hint = if (kind == "INCOME") "Source (e.g. Salary)" else "What was it for?"; setText(suggestedTitle); singleLine = true }
+        val titleInput = EditText(this).apply { hint = if (kind == "INCOME") "Source (e.g. Salary)" else "What was it for?"; setText(suggestedTitle); setSingleLine(true) }
         val amountInput = EditText(this).apply { hint = "Amount in ₹"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; if (suggestedAmount != null) setText("%.2f".format(Locale.US, suggestedAmount)) }
         form.addView(titleInput); form.addView(amountInput)
         val picker = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, categories); isEnabled = kind == "EXPENSE" }
@@ -329,8 +329,8 @@ class MainActivity : Activity() {
             return
         }
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
-        val email = EditText(this).apply { hint = "Email"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS; singleLine = true }
-        val password = EditText(this).apply { hint = "Password"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; singleLine = true }
+        val email = EditText(this).apply { hint = "Email"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS; setSingleLine(true) }
+        val password = EditText(this).apply { hint = "Password"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; setSingleLine(true) }
         form.addView(email); form.addView(password)
         AlertDialog.Builder(this).setTitle("Sign in to SpendWise").setMessage("Use your Supabase account. Your data stays available locally offline.").setView(form)
             .setPositiveButton("Sign in", null).setNeutralButton("Create account", null).setNegativeButton("Cancel", null).create().also { dialog ->
