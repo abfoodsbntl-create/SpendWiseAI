@@ -7,14 +7,15 @@ SpendWiseAI is a personal-finance Android app for tracking spending and income i
 - ₹-branded dashboard with monthly balance, income, expenses, savings, recent activity, and a budget progress card.
 - Add and review categorized expenses and income; long-press a transaction to delete it.
 - Monthly budget management, spending category breakdowns, and a seven-day spending chart.
-- Bill image OCR powered by Google ML Kit. Detected merchant/total are suggestions and must be reviewed before saving; image/OCR failures and unsupported PDFs show a helpful message.
+- Smart expense capture: full-resolution camera photos, JPG/PNG/HEIC/WebP uploads, on-device ML Kit OCR, and foreground speech recognition. Extracted merchant, date, invoice number, subtotal, GST/tax, payment method and amount can be reviewed and corrected before saving.
+- Receipt scans are routed through the existing expense store and Supabase sync; a normalized receipt fingerprint warns before a duplicate is added. Images stay in app cache and are deleted when capture ends; uploads are read in place and are not sent to a server.
 - Local-first storage: transactions and the monthly budget remain on-device and available offline.
 - Optional Supabase email/password authentication and synchronization. Cloud sync is attempted when online; failed sync leaves local data intact.
 
 ## Build
 
 - Android Studio with Android SDK 36 and JDK 17, or Gradle 8.11.1 with the Android SDK installed.
-- Run `gradle assembleDebug` (the repository's GitHub Actions workflow uses this command).
+- Run `gradle testDebugUnitTest assembleDebug` (the repository's GitHub Actions workflow runs both).
 - The first build downloads the ML Kit text-recognition dependency. OCR runs on-device after installation.
 
 ## Supabase setup (optional)
@@ -29,7 +30,7 @@ SpendWiseAI is a personal-finance Android app for tracking spending and income i
    ```
 
    Alternatively provide `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` as environment variables to Gradle. The values are compiled into the app; the publishable key is deliberately public, while user access is enforced by Supabase Auth and RLS.
-4. Apply [`supabase/schema.sql`](supabase/schema.sql) in the Supabase SQL Editor. It creates the user-owned `finance_entries` table and enables per-user row-level policies.
+4. Apply [`supabase/schema.sql`](supabase/schema.sql) in the Supabase SQL Editor. It creates or upgrades the user-owned `finance_entries` table with optional receipt metadata and enables per-user row-level policies.
 5. Rebuild and install. Sign in/create an account from the profile button. Each account's local cache is stored separately; sign out does not delete local data. Transactions created while signed in are queued locally and synced when online.
 
 ## Security and data notes
@@ -37,9 +38,9 @@ SpendWiseAI is a personal-finance Android app for tracking spending and income i
 - The Android app uses only the Supabase publishable/anon key. Never grant client access with a service-role key.
 - `finance_entries` has RLS enabled. Policies limit SELECT/INSERT/UPDATE/DELETE to rows whose `user_id` equals `auth.uid()`; the table default binds new records to the authenticated user.
 - The SQL migration is part of the repository but must be applied to your own Supabase project. Do not disable RLS or broaden the policies.
-- Local app preferences provide offline persistence, not encrypted financial storage. Use Android device security and avoid storing especially sensitive bill imagery here; scanned images are read from the selected URI and are not uploaded by this app.
-- PDF bill OCR is not implemented; select a supported image format instead.
+- Local app preferences provide offline persistence, not encrypted financial storage. Use Android device security; captured photo files are temporary and deleted when the scanner closes. Uploaded images are read from the selected URI and are not uploaded by this app.
+- PDF bill OCR is not implemented; select a supported image format instead. Image uploads are limited to 20 MB.
 
 ## Existing functionality
 
-Manual expense entry and document picking are retained. The bill picker still handles a selected document gracefully; image documents proceed to OCR, while unsupported PDF OCR is explained rather than silently failing.
+Manual expense entry is retained. From **Add expense**, choose manual entry or the smart scanner; the scanner also offers camera capture, image upload, and voice entry. Camera and microphone permissions are requested only after the user selects the relevant action.

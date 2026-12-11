@@ -8,16 +8,12 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -35,7 +31,14 @@ private data class Entry(
     val amount: Double,
     val category: String,
     val kind: String,
-    val date: Long
+    val date: Long,
+    val receiptNumber: String = "",
+    val subtotal: Double? = null,
+    val taxAmount: Double? = null,
+    val paymentMethod: String = "",
+    val currency: String = "INR",
+    val description: String = "",
+    val receiptFingerprint: String = ""
 )
 
 class MainActivity : Activity() {
@@ -76,7 +79,15 @@ class MainActivity : Activity() {
             val array = JSONArray(raw)
             for (i in 0 until array.length()) {
                 val item = array.getJSONObject(i)
-                entries.add(Entry(item.getString("id"), item.getString("title"), item.getDouble("amount"), item.optString("category", "Other"), item.optString("kind", "EXPENSE"), item.optLong("date", System.currentTimeMillis())))
+                entries.add(Entry(
+                    item.getString("id"), item.getString("title"), item.getDouble("amount"),
+                    item.optString("category", "Other"), item.optString("kind", "EXPENSE"),
+                    item.optLong("date", System.currentTimeMillis()), item.optString("receipt_number", ""),
+                    item.optDouble("subtotal").takeUnless { item.isNull("subtotal") },
+                    item.optDouble("tax_amount").takeUnless { item.isNull("tax_amount") },
+                    item.optString("payment_method", ""), item.optString("currency", "INR"),
+                    item.optString("description", ""), item.optString("receipt_fingerprint", "")
+                ))
             }
         }
     }
@@ -86,7 +97,12 @@ class MainActivity : Activity() {
     private fun saveLocalEntries() {
         val array = JSONArray()
         entries.forEach { entry ->
-            array.put(JSONObject().put("id", entry.id).put("title", entry.title).put("amount", entry.amount).put("category", entry.category).put("kind", entry.kind).put("date", entry.date))
+            array.put(JSONObject().put("id", entry.id).put("title", entry.title).put("amount", entry.amount)
+                .put("category", entry.category).put("kind", entry.kind).put("date", entry.date)
+                .put("receipt_number", entry.receiptNumber).put("subtotal", entry.subtotal)
+                .put("tax_amount", entry.taxAmount).put("payment_method", entry.paymentMethod)
+                .put("currency", entry.currency).put("description", entry.description)
+                .put("receipt_fingerprint", entry.receiptFingerprint))
         }
         prefs.edit().putString(storageKey(), array.toString()).putFloat("monthly_budget", budget.toFloat()).apply()
     }
@@ -142,7 +158,7 @@ class MainActivity : Activity() {
         body.addView(balanceCard, marginParams(top = 20))
 
         val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        actionRow.addView(actionButton("＋  Expense") { entryDialog("EXPENSE") }, LinearLayout.LayoutParams(0, dp(50), 1f).apply { rightMargin = dp(7) })
+        actionRow.addView(actionButton("＋  Expense") { chooseExpenseEntry() }, LinearLayout.LayoutParams(0, dp(50), 1f).apply { rightMargin = dp(7) })
         actionRow.addView(actionButton("↗  Income") { entryDialog("INCOME") }, LinearLayout.LayoutParams(0, dp(50), 1f).apply { leftMargin = dp(7) })
         body.addView(actionRow, marginParams(top = 14))
         body.addView(actionButton("▣  Scan a bill", outlined = true) { chooseBill() }, marginParams(top = 10))
@@ -169,7 +185,7 @@ class MainActivity : Activity() {
 
     private fun showActivity() {
         pageHeading("Activity", "Your income and spending, together")
-        body.addView(actionButton("＋  Add expense") { entryDialog("EXPENSE") }, marginParams(top = 16))
+        body.addView(actionButton("＋  Add expense") { chooseExpenseEntry() }, marginParams(top = 16))
         body.addView(actionButton("↗  Add income", outlined = true) { entryDialog("INCOME") }, marginParams(top = 8))
         if (entries.isEmpty()) body.addView(emptyState("No activity yet. Add your first transaction."), marginParams(top = 18))
         entries.sortedByDescending { it.date }.forEach { body.addView(entryRow(it), marginParams(top = 9)) }
@@ -240,12 +256,28 @@ class MainActivity : Activity() {
         body.addView(line)
     }
 
-    private fun entryDialog(kind: String, suggestedTitle: String = "", suggestedAmount: Double? = null) {
+    private fun chooseExpenseEntry() {
+        AlertDialog.Builder(this).setTitle("Add an expense")
+            .setItems(arrayOf("Enter details manually", "Scan or speak an expense")) { _, choice ->
+                if (choice == 0) entryDialog("EXPENSE") else launchScanner()
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun launchScanner() {
+        try {
+            startActivityForResult(Intent(this, CaptureActivity::class.java), SCANNER_REQUEST)
+        } catch (error: Exception) {
+            toast("Couldn't open expense scanner: ${error.localizedMessage ?: "try again"}")
+        }
+    }
+
+    private fun entryDialog(kind: String, suggestedTitle: String = "", suggestedAmount: Double? = null, suggestedCategory: String = "Other") {
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(10), dp(22), 0) }
         val titleInput = EditText(this).apply { hint = if (kind == "INCOME") "Source (e.g. Salary)" else "What was it for?"; setText(suggestedTitle); setSingleLine(true) }
         val amountInput = EditText(this).apply { hint = "Amount in ₹"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; if (suggestedAmount != null) setText("%.2f".format(Locale.US, suggestedAmount)) }
         form.addView(titleInput); form.addView(amountInput)
         val picker = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, categories); isEnabled = kind == "EXPENSE" }
+        picker.setSelection(categories.indexOf(suggestedCategory).takeIf { it >= 0 } ?: categories.lastIndex)
         form.addView(picker)
         AlertDialog.Builder(this).setTitle(if (kind == "INCOME") "Add income" else "Add expense").setView(form)
             .setPositiveButton("Save") { _, _ ->
@@ -255,8 +287,22 @@ class MainActivity : Activity() {
             }.setNegativeButton("Cancel", null).show()
     }
 
-    private fun addEntry(title: String, amount: Double, category: String, kind: String) {
-        val item = Entry(UUID.randomUUID().toString(), title, amount, category, kind, System.currentTimeMillis())
+    private fun addEntry(
+        title: String,
+        amount: Double,
+        category: String,
+        kind: String,
+        date: Long = System.currentTimeMillis(),
+        receiptNumber: String = "",
+        subtotal: Double? = null,
+        taxAmount: Double? = null,
+        paymentMethod: String = "",
+        currency: String = "INR",
+        description: String = "",
+        receiptFingerprint: String = ""
+    ) {
+        val item = Entry(UUID.randomUUID().toString(), title, amount, category, kind, date, receiptNumber, subtotal,
+            taxAmount, paymentMethod, currency, description, receiptFingerprint)
         entries.add(item)
         saveLocalEntries()
         render()
@@ -273,51 +319,50 @@ class MainActivity : Activity() {
     }
 
     private fun chooseBill() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            type = "image/*"; addCategory(Intent.CATEGORY_OPENABLE)
-            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/jpeg", "image/png", "image/heic", "image/webp", "application/pdf"))
-        }
-        try { startActivityForResult(intent, 100) } catch (_: Exception) { toast("No file picker is available") }
+        launchScanner()
     }
 
     @Deprecated("Uses the document picker for compatibility with the current app")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != 100 || resultCode != RESULT_OK) return
-        val uri = data?.data ?: run { toast("No bill was selected"); return }
-        if (contentResolver.getType(uri)?.startsWith("image/") != true) { toast("OCR supports bill images (JPG, PNG, HEIC, WebP). PDF scanning is not supported yet."); return }
-        scanBill(uri)
-    }
-
-    private fun scanBill(uri: Uri) {
-        toast("Reading bill…")
-        worker.execute {
-            try {
-                val image = InputImage.fromFilePath(this, uri)
-                TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).process(image)
-                    .addOnSuccessListener { result ->
-                        val text = result.text
-                        val amount = extractAmount(text)
-                        val title = text.lineSequence().map { it.trim() }.firstOrNull { it.length in 3..45 && it.any(Char::isLetter) }?.take(40) ?: "Scanned bill"
-                        runOnUiThread {
-                            if (amount == null) {
-                                AlertDialog.Builder(this).setTitle("Bill scanned").setMessage("We couldn't confidently find the total. Review the extracted text and enter the amount manually.\n\n${text.take(700).ifBlank { "No readable text found. Try a clearer, well-lit image." }}")
-                                    .setPositiveButton("Enter manually") { _, _ -> entryDialog("EXPENSE", title) }.setNegativeButton("Close", null).show()
-                            } else AlertDialog.Builder(this).setTitle("Review scanned bill").setMessage("Possible merchant: $title\nDetected total: ${currency.format(amount)}\n\nPlease verify before saving.")
-                                .setPositiveButton("Review & save") { _, _ -> entryDialog("EXPENSE", title, amount) }.setNegativeButton("Cancel", null).show()
-                        }
-                    }.addOnFailureListener { error -> runOnUiThread { toast("Couldn't read this image: ${error.localizedMessage ?: "try another image"}") } }
-            } catch (error: Exception) { runOnUiThread { toast("Couldn't open that image. Choose a clear JPG or PNG.") } }
+        if (requestCode != SCANNER_REQUEST || resultCode != RESULT_OK || data == null) return
+        val title = data.getStringExtra(CaptureActivity.EXTRA_TITLE)?.trim().orEmpty().ifBlank { "Expense" }
+        val amount = data.getDoubleExtra(CaptureActivity.EXTRA_AMOUNT, 0.0)
+        val category = data.getStringExtra(CaptureActivity.EXTRA_CATEGORY).orEmpty().ifBlank { "Other" }
+        val date = data.getLongExtra(CaptureActivity.EXTRA_DATE, System.currentTimeMillis())
+        val fingerprint = data.getStringExtra(CaptureActivity.EXTRA_FINGERPRINT).orEmpty()
+        val receiptNumber = data.getStringExtra(CaptureActivity.EXTRA_RECEIPT_NUMBER).orEmpty()
+        val subtotal = data.getDoubleExtra(CaptureActivity.EXTRA_SUBTOTAL, 0.0).takeIf { it > 0 }
+        val taxAmount = data.getDoubleExtra(CaptureActivity.EXTRA_TAX, 0.0).takeIf { it > 0 }
+        val paymentMethod = data.getStringExtra(CaptureActivity.EXTRA_PAYMENT).orEmpty()
+        val entryCurrency = data.getStringExtra(CaptureActivity.EXTRA_CURRENCY).orEmpty().ifBlank { "INR" }
+        val description = data.getStringExtra(CaptureActivity.EXTRA_DESCRIPTION).orEmpty()
+        val addScannedEntry = {
+            addEntry(
+                title = title,
+                amount = amount,
+                category = category,
+                kind = "EXPENSE",
+                date = date,
+                receiptNumber = receiptNumber,
+                subtotal = subtotal,
+                taxAmount = taxAmount,
+                paymentMethod = paymentMethod,
+                currency = entryCurrency,
+                description = description,
+                receiptFingerprint = fingerprint
+            )
         }
-    }
-
-    private fun extractAmount(text: String): Double? {
-        val lines = text.lines()
-        val totalLine = lines.lastOrNull { it.contains(Regex("(?i)total|amount due|grand total|net amount")) }
-        val number = Regex("(?:₹|INR\\s*)?([0-9][0-9,]*(?:\\.[0-9]{1,2})?)")
-        val candidate = totalLine?.let { number.findAll(it).lastOrNull()?.groupValues?.getOrNull(1) }
-            ?: lines.asReversed().take(6).firstNotNullOfOrNull { number.findAll(it).lastOrNull()?.groupValues?.getOrNull(1) }
-        return candidate?.replace(",", "")?.toDoubleOrNull()?.takeIf { it > 0 && it < 10_000_000 }
+        if (amount <= 0.0) {
+            toast("The scanner returned an invalid amount. Please add the expense manually.")
+            return
+        }
+        if (fingerprint.isNotBlank() && entries.any { it.receiptFingerprint == fingerprint }) {
+            AlertDialog.Builder(this).setTitle("Receipt already added")
+                .setMessage("This receipt appears in your activity already. Do you want to add it again?")
+                .setPositiveButton("Add anyway") { _, _ -> addScannedEntry() }
+                .setNegativeButton("Cancel", null).show()
+        } else addScannedEntry()
     }
 
     private fun accountDialog() {
@@ -374,16 +419,28 @@ class MainActivity : Activity() {
                 val base = config.first + "/rest/v1/finance_entries"
                 val local = synchronized(entries) { entries.toList() }
                 local.forEach { entry ->
-                    val payload = JSONObject().put("id", entry.id).put("title", entry.title).put("amount", entry.amount).put("category", entry.category).put("kind", entry.kind).put("created_at", isoDate(entry.date))
+                    val payload = JSONObject().put("id", entry.id).put("title", entry.title).put("amount", entry.amount)
+                        .put("category", entry.category).put("kind", entry.kind).put("created_at", isoDate(entry.date))
+                        .put("receipt_number", entry.receiptNumber).put("subtotal", entry.subtotal)
+                        .put("tax_amount", entry.taxAmount).put("payment_method", entry.paymentMethod)
+                        .put("currency", entry.currency).put("description", entry.description)
+                        .put("receipt_fingerprint", entry.receiptFingerprint)
                     request("$base?on_conflict=id", "POST", config.second, token, payload.toString(), "resolution=merge-duplicates,return=minimal")
                 }
-                val response = request("$base?select=id,title,amount,category,kind,created_at&order=created_at.desc", "GET", config.second, token)
+                val response = request("$base?select=id,title,amount,category,kind,created_at,receipt_number,subtotal,tax_amount,payment_method,currency,description,receipt_fingerprint&order=created_at.desc", "GET", config.second, token)
                 val remote = JSONArray(response)
                 val merged = synchronized(entries) { entries.associateBy { it.id }.toMutableMap() }
                 for (i in 0 until remote.length()) {
                     val row = remote.getJSONObject(i)
                     val parsedDate = runCatching { SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).parse(row.optString("created_at").take(19))?.time }.getOrNull() ?: System.currentTimeMillis()
-                    merged[row.getString("id")] = Entry(row.getString("id"), row.optString("title", "Transaction"), row.optDouble("amount"), row.optString("category", "Other"), row.optString("kind", "EXPENSE"), parsedDate)
+                    merged[row.getString("id")] = Entry(
+                        row.getString("id"), row.optString("title", "Transaction"), row.optDouble("amount"),
+                        row.optString("category", "Other"), row.optString("kind", "EXPENSE"), parsedDate,
+                        row.optString("receipt_number", ""), row.optDouble("subtotal").takeUnless { row.isNull("subtotal") },
+                        row.optDouble("tax_amount").takeUnless { row.isNull("tax_amount") },
+                        row.optString("payment_method", ""), row.optString("currency", "INR"),
+                        row.optString("description", ""), row.optString("receipt_fingerprint", "")
+                    )
                 }
                 synchronized(entries) { entries.clear(); entries.addAll(merged.values) }
                 runOnUiThread { saveLocalEntries(); if (currentTab == "Home") render(); toast("Cloud sync complete") }
@@ -443,6 +500,10 @@ class MainActivity : Activity() {
     private fun isoDate(time: Long) = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(Date(time))
     private fun categoryIcon(name: String) = when (name) { "Food" -> "☕"; "Transport" -> "↗"; "Shopping" -> "◇"; "Bills" -> "▤"; "Health" -> "+"; "Entertainment" -> "♫"; else -> "₹" }
     private fun categoryColor(name: String) = when (name) { "Food" -> Color.rgb(217, 139, 50); "Transport" -> Color.rgb(70, 125, 180); "Shopping" -> Color.rgb(153, 101, 175); "Bills" -> Color.rgb(190, 105, 80); "Health" -> Color.rgb(66, 153, 120); else -> green }
+
+    private companion object {
+        const val SCANNER_REQUEST = 101
+    }
 
     private inner class BarChart(context: android.content.Context, private val values: List<Float>) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
