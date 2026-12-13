@@ -16,6 +16,10 @@ val localProperties = Properties().apply {
 fun String.asBuildConfigLiteral() = "\"${replace("\\", "\\\\").replace("\"", "\\\"")}\""
 val supabaseUrl = localProperties.getProperty("supabase.url", System.getenv("SUPABASE_URL") ?: "")
 val supabasePublishableKey = localProperties.getProperty("supabase.publishableKey", System.getenv("SUPABASE_PUBLISHABLE_KEY") ?: "")
+val authRedirectHost = localProperties.getProperty(
+    "supabase.authRedirectHost",
+    System.getenv("SUPABASE_AUTH_REDIRECT_HOST") ?: ""
+).trim()
 
 android {
     namespace = "com.spendwise.ai"
@@ -29,6 +33,8 @@ android {
         versionName = "1.0"
         buildConfigField("String", "SUPABASE_URL", supabaseUrl.asBuildConfigLiteral())
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", supabasePublishableKey.asBuildConfigLiteral())
+        buildConfigField("String", "AUTH_REDIRECT_HOST", authRedirectHost.asBuildConfigLiteral())
+        manifestPlaceholders["authRedirectHost"] = authRedirectHost.ifBlank { "auth.invalid" }
     }
 
     buildFeatures { buildConfig = true }
