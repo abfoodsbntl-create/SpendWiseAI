@@ -1,0 +1,60 @@
+
+name: SpendWiseAI Supabase Inspection
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    name: Inspect remote database
+    if: github.ref == 'refs/heads/feature/modern-ui'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout feature branch
+        uses: actions/checkout@v4
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Link Supabase project
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+        run: |
+          supabase link \
+            --project-ref "$SUPABASE_PROJECT_ID" \
+            --password "$SUPABASE_DB_PASSWORD"
+
+      - name: Inspect remote public schema
+        env:
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          supabase db dump \
+            --remote \
+            --schema public \
+            --file /tmp/remote-schema.sql \
+            --password "$SUPABASE_DB_PASSWORD"
+
+      - name: Check finance_entries
+        run: |
+          if grep -q 'CREATE TABLE public.finance_entries' /tmp/remote-schema.sql; then
+            echo "RESULT: finance_entries EXISTS"
+          else
+            echo "RESULT: finance_entries NOT FOUND"
+          fi
+
+          echo "Checking relevant schema definitions..."
+
+          grep -n -E \
+            'finance_entries|ROW LEVEL SECURITY|CREATE POLICY' \
+            /tmp/remote-schema.sql | head -100 || true
+
+      - name: Inspection completed
+        run: echo "Remote database inspection completed. No SQL migrations applied."
