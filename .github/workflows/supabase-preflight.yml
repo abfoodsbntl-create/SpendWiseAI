@@ -1,0 +1,30 @@
+
+name: SpendWiseAI Supabase Preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    if: github.ref == 'refs/heads/feature/modern-ui'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify migration
+        run: |
+          test -f supabase/migrations/20261214000000_finance_entries.sql
+          echo "Migration file found"
+
+      - name: Verify original schema
+        run: |
+          test -f supabase/schema.sql
+          echo "Original schema found"
+
+      - name: Complete preflight
+        run: echo "Repository preflight passed"
