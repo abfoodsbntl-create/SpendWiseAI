@@ -1,0 +1,36 @@
+
+name: Supabase Manual Deployment
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate Supabase configuration
+    if: github.ref == 'refs/heads/feature/modern-ui'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout feature branch
+        uses: actions/checkout@v4
+
+      - name: Verify schema exists
+        run: |
+          test -f supabase/schema.sql
+          echo "Existing schema.sql found"
+
+      - name: Check migration directory
+        run: |
+          if [ -d supabase/migrations ]; then
+            echo "Migration directory exists"
+            find supabase/migrations -maxdepth 1 -type f -print
+          else
+            echo "No migrations directory yet."
+            echo "Database deployment is not configured."
+          fi
+
+      - name: Report validation
+        run: echo "Repository validation completed."
