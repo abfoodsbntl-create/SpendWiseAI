@@ -427,7 +427,7 @@ class CaptureActivity : Activity() {
             val result = Intent().apply {
                 putExtra(EXTRA_TITLE, merchant.text.toString().trim().ifBlank { "Expense" })
                 putExtra(EXTRA_AMOUNT, value)
-                putExtra(EXTRA_CATEGORY, categories[category.selectedItemPosition])
+                putExtra(EXTRA_CATEGORY, this@CaptureActivity.categories[category.selectedItemPosition])
                 putExtra(EXTRA_DATE, selectedDate ?: draft.transactionDate ?: System.currentTimeMillis())
                 putExtra(EXTRA_RECEIPT_NUMBER, receipt.text.toString().trim())
                 putExtra(EXTRA_SUBTOTAL, subtotal.text.toString().toDoubleOrNull() ?: 0.0)
