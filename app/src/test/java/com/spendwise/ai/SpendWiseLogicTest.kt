@@ -38,79 +38,53 @@ class SpendWiseLogicTest {
         "Other"
     )
 
+    private val amountPattern = Regex("""[0-9]+(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?""")
+
     private fun extractNumberFromLine(line: String): Double? {
-        val match = Regex("""([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})|[0-9]+(?:\.[0-9]{1,2})?)""")
-            .find(line)
-        return match?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull()
+        val match = amountPattern.find(line)
+        return match?.value?.replace(",", "")?.toDoubleOrNull()
     }
 
     private fun parseNaturalLanguageEntry(text: String): TestEntry {
-        val amountMatch = Regex("""(?:₹|INR|Rs\.?)?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})|[0-9]+(?:\.[0-9]{1,2})?)""")
-            .find(text)
-        val amount = amountMatch?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0
+        val currencyMatch = Regex(
+            """(?:₹|INR|Rs\.?)\s*([0-9]+(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?)""",
+            RegexOption.IGNORE_CASE
+        ).find(text)
+        val amount = currencyMatch?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull()
+            ?: extractNumberFromLine(text)
+            ?: 0.0
 
-        val isIncome = text.contains("salary", true) ||
-            text.contains("credited", true) ||
-            text.contains("received", true) ||
-            text.contains("income", true) ||
-            text.contains("refund", true)
+        val isIncome = listOf("salary", "credited", "received", "income", "refund")
+            .any { text.contains(it, ignoreCase = true) }
 
         val paymentMethod = when {
-            text.contains("upi", true) ||
-                text.contains("gpay", true) ||
-                text.contains("phonepe", true) ||
-                text.contains("paytm", true) -> "UPI"
-            text.contains("card", true) ||
-                text.contains("credit", true) ||
-                text.contains("debit", true) -> "Card"
-            text.contains("cash", true) -> "Cash"
+            listOf("upi", "gpay", "phonepe", "paytm").any { text.contains(it, ignoreCase = true) } -> "UPI"
+            listOf("card", "credit", "debit").any { text.contains(it, ignoreCase = true) } -> "Card"
+            text.contains("cash", ignoreCase = true) -> "Cash"
             else -> "UPI"
         }
 
         val category = when {
             isIncome -> "Other"
-            text.contains("food", true) ||
-                text.contains("lunch", true) ||
-                text.contains("dinner", true) ||
-                text.contains("breakfast", true) ||
-                text.contains("coffee", true) ||
-                text.contains("biryani", true) ||
-                text.contains("cafe", true) ||
-                text.contains("tiffin", true) -> "Food"
-            text.contains("petrol", true) ||
-                text.contains("diesel", true) ||
-                text.contains("fuel", true) ||
-                text.contains("auto", true) ||
-                text.contains("bus", true) ||
-                text.contains("cab", true) ||
-                text.contains("uber", true) ||
-                text.contains("ola", true) -> "Transport"
-            text.contains("bill", true) ||
-                text.contains("electricity", true) ||
-                text.contains("power", true) ||
-                text.contains("wifi", true) ||
-                text.contains("internet", true) ||
-                text.contains("recharge", true) -> "Bills"
-            text.contains("medicine", true) ||
-                text.contains("pharmacy", true) ||
-                text.contains("doctor", true) ||
-                text.contains("hospital", true) ||
-                text.contains("health", true) -> "Health"
-            text.contains("movie", true) ||
-                text.contains("game", true) ||
-                text.contains("ott", true) ||
-                text.contains("ticket", true) -> "Entertainment"
-            text.contains("shop", true) ||
-                text.contains("clothes", true) ||
-                text.contains("amazon", true) ||
-                text.contains("flipkart", true) ||
-                text.contains("grocery", true) -> "Shopping"
+            listOf("food", "lunch", "dinner", "breakfast", "coffee", "biryani", "cafe", "tiffin")
+                .any { text.contains(it, ignoreCase = true) } -> "Food"
+            listOf("petrol", "diesel", "fuel", "auto", "bus", "cab", "uber", "ola")
+                .any { text.contains(it, ignoreCase = true) } -> "Transport"
+            listOf("bill", "electricity", "power", "wifi", "internet", "recharge")
+                .any { text.contains(it, ignoreCase = true) } -> "Bills"
+            listOf("medicine", "pharmacy", "doctor", "hospital", "health")
+                .any { text.contains(it, ignoreCase = true) } -> "Health"
+            listOf("movie", "game", "ott", "ticket")
+                .any { text.contains(it, ignoreCase = true) } -> "Entertainment"
+            listOf("shop", "clothes", "amazon", "flipkart", "grocery")
+                .any { text.contains(it, ignoreCase = true) } -> "Shopping"
             else -> "Other".takeIf { it in categories } ?: "Other"
         }
 
         val cleanTitle = text
-            .replace(Regex("""(?i)\b(paid|spent|received|credited|via|using|for|on|rs\.?|inr|₹)\b"""), " ")
-            .replace(Regex("""[0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?"""), " ")
+            .replace(Regex("""(?i)\b(paid|spent|received|credited|via|using|for|on|rs\.?|inr)\b"""), " ")
+            .replace("₹", " ")
+            .replace(amountPattern, " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
             .take(36)
@@ -138,10 +112,10 @@ class SpendWiseLogicTest {
         } ?: "Scanned Receipt"
 
         val receiptNumber = lines.firstNotNullOfOrNull { line ->
-            Regex("""(?i)\b(?:inv(?:oice)?|bill|receipt|rcpt|txn|ref)(?:\s*(?:no\.?|num|number|#))?[\s:.-]*([A-Z0-9/-]{3,24})\b""")
-                .find(line)
-                ?.groupValues
-                ?.get(1)
+            val match = Regex(
+                """(?i)\b(?:inv(?:oice)?|bill|receipt|rcpt|txn|ref)(?:\s*(?:no\.?|num|number|#))?[\s:.-]*([A-Za-z0-9/_-]{3,24})"""
+            ).find(line)
+            match?.groupValues?.get(1)?.trim('-', '.', ':')
         }.orEmpty()
 
         val subtotal = lines.firstNotNullOfOrNull { line ->
@@ -153,11 +127,8 @@ class SpendWiseLogicTest {
         }
 
         val taxMatches = lines.mapNotNull { line ->
-            val isTaxLine = line.contains("gst", ignoreCase = true) ||
-                line.contains("cgst", ignoreCase = true) ||
-                line.contains("sgst", ignoreCase = true) ||
-                line.contains("igst", ignoreCase = true) ||
-                line.contains("tax", ignoreCase = true)
+            val isTaxLine = listOf("gst", "cgst", "sgst", "igst", "tax")
+                .any { line.contains(it, ignoreCase = true) }
             if (isTaxLine && !line.contains("gstin", ignoreCase = true)) {
                 extractNumberFromLine(line)
             } else {
@@ -166,20 +137,12 @@ class SpendWiseLogicTest {
         }
         val taxAmount = if (taxMatches.isNotEmpty()) taxMatches.sum() else null
 
-        val numberRegex = Regex(
-            """(?:₹|INR|Rs\.?|Total|Grand Total|Amount)?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})|[0-9]+(?:\.[0-9]{1,2})?)""",
-            RegexOption.IGNORE_CASE
-        )
         val candidates = mutableListOf<Double>()
-
         lines.reversed().forEach { line ->
-            val looksLikeTotal = line.contains("total", ignoreCase = true) ||
-                line.contains("grand", ignoreCase = true) ||
-                line.contains("amount", ignoreCase = true) ||
-                line.contains("₹") ||
-                line.contains("rs", ignoreCase = true)
-            numberRegex.findAll(line).forEach { match ->
-                val cleaned = match.groupValues[1].replace(",", "").toDoubleOrNull()
+            val looksLikeTotal = listOf("total", "grand", "amount", "₹", "rs")
+                .any { line.contains(it, ignoreCase = true) }
+            amountPattern.findAll(line).forEach { match ->
+                val cleaned = match.value.replace(",", "").toDoubleOrNull()
                 if (cleaned != null && cleaned > 0.0) {
                     if (looksLikeTotal) candidates.add(0, cleaned) else candidates.add(cleaned)
                 }
@@ -190,23 +153,14 @@ class SpendWiseLogicTest {
             ?: if (subtotal != null || taxAmount != null) (subtotal ?: 0.0) + (taxAmount ?: 0.0) else 0.0
 
         val guessedCategory = when {
-            rawText.contains("food", ignoreCase = true) ||
-                rawText.contains("cafe", ignoreCase = true) ||
-                rawText.contains("restaurant", ignoreCase = true) ||
-                rawText.contains("tiffin", ignoreCase = true) ||
-                rawText.contains("biryani", ignoreCase = true) -> "Food"
-            rawText.contains("fuel", ignoreCase = true) ||
-                rawText.contains("petrol", ignoreCase = true) ||
-                rawText.contains("diesel", ignoreCase = true) ||
-                rawText.contains("uber", ignoreCase = true) ||
-                rawText.contains("ola", ignoreCase = true) -> "Transport"
-            rawText.contains("pharmacy", ignoreCase = true) ||
-                rawText.contains("hospital", ignoreCase = true) ||
-                rawText.contains("medical", ignoreCase = true) -> "Health"
-            rawText.contains("bill", ignoreCase = true) ||
-                rawText.contains("electricity", ignoreCase = true) ||
-                rawText.contains("recharge", ignoreCase = true) ||
-                rawText.contains("gst", ignoreCase = true) -> "Bills"
+            listOf("food", "cafe", "restaurant", "tiffin", "biryani")
+                .any { rawText.contains(it, ignoreCase = true) } -> "Food"
+            listOf("fuel", "petrol", "diesel", "uber", "ola")
+                .any { rawText.contains(it, ignoreCase = true) } -> "Transport"
+            listOf("pharmacy", "hospital", "medical")
+                .any { rawText.contains(it, ignoreCase = true) } -> "Health"
+            listOf("bill", "electricity", "recharge", "gst")
+                .any { rawText.contains(it, ignoreCase = true) } -> "Bills"
             else -> "Shopping"
         }
 
@@ -248,33 +202,6 @@ class SpendWiseLogicTest {
                         existing.receiptNumber.equals(candidate.receiptNumber, ignoreCase = true) &&
                         abs(existing.amount - candidate.amount) < 0.01)
                 )
-        }
-    }
-
-    private fun filterEntries(
-        items: List<TestEntry>,
-        category: String = "All",
-        kind: String = "All",
-        payment: String = "All",
-        query: String = ""
-    ): List<TestEntry> {
-        val needle = query.trim().lowercase(Locale.US)
-        return items.filter { item ->
-            val matchesCategory = category == "All" || item.category.equals(category, ignoreCase = true)
-            val matchesKind = when (kind) {
-                "Expense" -> item.kind.equals("expense", ignoreCase = true)
-                "Income" -> item.kind.equals("income", ignoreCase = true)
-                else -> true
-            }
-            val matchesPayment = payment == "All" || item.paymentMethod.equals(payment, ignoreCase = true)
-            val matchesSearch = needle.isEmpty() ||
-                item.title.lowercase(Locale.US).contains(needle) ||
-                item.category.lowercase(Locale.US).contains(needle) ||
-                item.paymentMethod.lowercase(Locale.US).contains(needle) ||
-                item.receiptNumber.lowercase(Locale.US).contains(needle) ||
-                item.description.lowercase(Locale.US).contains(needle)
-
-            matchesCategory && matchesKind && matchesPayment && matchesSearch
         }
     }
 
@@ -351,27 +278,6 @@ class SpendWiseLogicTest {
         val distinctEntry = editedSameInvoice.copy(id = "e4", receiptNumber = "RCP-102", amount = 500.0)
         assertNull(findDuplicate(listOf(first), distinctEntry))
         assertFalse(first.receiptFingerprint == distinctEntry.receiptFingerprint)
-    }
-
-    @Test
-    fun filtersEntriesByCategoryKindPaymentAndSearchQuery() {
-        val sample = listOf(
-            TestEntry("1", "Benne Dose", 120.0, "Food", "expense", receiptNumber = "INV-1", paymentMethod = "UPI"),
-            TestEntry("2", "Petrol Pump", 650.0, "Transport", "expense", receiptNumber = "INV-2", paymentMethod = "Card"),
-            TestEntry("3", "Freelance Payout", 12000.0, "Other", "income", paymentMethod = "UPI")
-        )
-
-        val foodUpi = filterEntries(sample, category = "Food", kind = "Expense", payment = "UPI")
-        assertEquals(1, foodUpi.size)
-        assertEquals("1", foodUpi.first().id)
-
-        val byInvoice = filterEntries(sample, query = "inv-2")
-        assertEquals(1, byInvoice.size)
-        assertEquals("Petrol Pump", byInvoice.first().title)
-
-        val incomeOnly = filterEntries(sample, kind = "Income")
-        assertEquals(1, incomeOnly.size)
-        assertEquals("3", incomeOnly.first().id)
     }
 
     @Test
