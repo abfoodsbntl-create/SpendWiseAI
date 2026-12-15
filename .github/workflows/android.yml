@@ -23,6 +23,14 @@ jobs:
 
     steps:
       - name: Checkout source
+      
+      - name: Verify checked-out source
+        run: |
+          echo "Branch: $GITHUB_REF"
+          echo "Commit: $(git rev-parse HEAD)"
+          echo "MainActivity.kt contents (lines 65-110):"
+          nl -ba app/src/main/java/com/spendwise/ai/MainActivity.kt | sed -n '65,110p'
+
         uses: actions/checkout@v4
 
       - name: Set up Java
