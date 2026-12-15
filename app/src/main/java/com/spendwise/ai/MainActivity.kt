@@ -1,7 +1,7 @@
 
 package com.spendwise.ai
 
-import android.app.Activity
+import androidx.activity.ComponentActivity
 import android.app.AlertDialog
 import android.os.Bundle
 import android.content.Intent
@@ -14,7 +14,7 @@ import android.net.Uri
 import androidx.activity.result.contract.ActivityResultContracts
 import java.util.Locale
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
 
     private val green = Color.rgb(16, 105, 72)
     private val currency = "₹"
