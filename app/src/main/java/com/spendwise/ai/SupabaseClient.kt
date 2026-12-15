@@ -1,4 +1,3 @@
-
 package com.spendwise.ai
 
 import io.github.jan.supabase.createSupabaseClient
@@ -8,21 +7,36 @@ import io.github.jan.supabase.storage.Storage
 
 object SupabaseClient {
 
+    /**
+     * Shared Supabase client.
+     *
+     * SUPABASE_URL may be either:
+     * - the full project URL, e.g. https://your-project-ref.supabase.co
+     * - the project reference, e.g. your-project-ref
+     *
+     * Keep the publishable key in BuildConfig. Do not put a service-role key
+     * in the Android application.
+     */
     val client by lazy {
-
-        val url = BuildConfig.SUPABASE_URL.trim()
+        val configuredUrl = BuildConfig.SUPABASE_URL.trim().trimEnd('/')
         val key = BuildConfig.SUPABASE_PUBLISHABLE_KEY.trim()
 
-        require(url.isNotBlank()) {
-            "Supabase URL is not configured"
+        require(configuredUrl.isNotBlank()) {
+            "Supabase URL is not configured. Set SUPABASE_URL in your app Gradle configuration."
         }
 
         require(key.isNotBlank()) {
-            "Supabase publishable key is not configured"
+            "Supabase publishable key is not configured. Set SUPABASE_PUBLISHABLE_KEY in your app Gradle configuration."
         }
 
-        require(url.startsWith("https://")) {
-            "Invalid Supabase URL"
+        val url = when {
+            configuredUrl.startsWith("https://", ignoreCase = true) ||
+                configuredUrl.startsWith("http://", ignoreCase = true) -> configuredUrl
+            else -> "https://$configuredUrl.supabase.co"
+        }.trimEnd('/')
+
+        require(url.startsWith("https://", ignoreCase = true)) {
+            "Invalid Supabase URL. Use an HTTPS project URL."
         }
 
         createSupabaseClient(
