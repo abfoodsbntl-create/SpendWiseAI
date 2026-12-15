@@ -1,55 +1,60 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CAMERA" />
-    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
 
     <application
-        android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:label="SpendWiseAI"
-        android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="SpendWiseAI"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
+
         <activity
             android:name=".CaptureActivity"
-            android:label="Voice &amp; receipt capture"
-            android:exported="false" />
-     
-<activity
-    android:name=".MainActivity"
-    android:launchMode="singleTask"
-    android:exported="true">
+            android:exported="false"
+            android:label="Voice &amp; receipt capture" />
 
-    <intent-filter>
-        <action android:name="android.intent.action.MAIN" />
-        <category android:name="android.intent.category.LAUNCHER" />
-    </intent-filter>
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask">
 
-    <!-- Google OAuth custom scheme callback -->
-    <intent-filter>
-        <action android:name="android.intent.action.VIEW" />
-        <category android:name="android.intent.category.DEFAULT" />
-        <category android:name="android.intent.category.BROWSABLE" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
 
-        <data
-            android:scheme="spendwise"
-            android:host="login-callback" />
-    </intent-filter>
+            <!-- Google OAuth custom scheme callback -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
 
-    <!-- HTTPS callback, if required by your configuration -->
-    <intent-filter android:autoVerify="true">
-        <action android:name="android.intent.action.VIEW" />
-        <category android:name="android.intent.category.DEFAULT" />
-        <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="spendwise"
+                    android:host="login-callback" />
+            </intent-filter>
 
-        <data
-            android:scheme="https"
-            android:host="${authRedirectHost}"
-            android:path="/auth/callback" />
-    </intent-filter>
+            <!-- HTTPS callback for Supabase / OAuth -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
 
-</activity>
+                <data
+                    android:scheme="https"
+                    android:host="${authRedirectHost}"
+                    android:path="/auth/callback" />
+            </intent-filter>
+
+        </activity>
 
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -60,5 +65,6 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/capture_file_paths" />
         </provider>
+
     </application>
 </manifest>
