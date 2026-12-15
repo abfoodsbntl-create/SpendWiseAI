@@ -18,6 +18,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -88,6 +89,9 @@ class MainActivity : Activity() {
     private var budget = 25000.0
     private var activeScreen = "Overview"
     private var selectedCategory = "All"
+    private var selectedKind = "All"
+    private var selectedPayment = "All"
+    private var searchQuery = ""
     private var accessToken: String? = null
     private var userId: String? = null
     private var activeDialog: AlertDialog? = null
@@ -742,7 +746,35 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun showEntryDialog(prefill: Entry? = null) {
+    private fun showEntryActionsDialog(entry: Entry) {
+        val details = buildString {
+            append("${entry.title.ifBlank { entry.category }} · ${currencyFormatter.format(entry.amount)}")
+            if (entry.receiptNumber.isNotBlank()) {
+                append("\nReceipt: ${entry.receiptNumber}")
+            }
+            if (entry.subtotal != null || entry.taxAmount != null) {
+                val subText = entry.subtotal?.let { "Subtotal ${currencyFormatter.format(it)}" }
+                val taxText = entry.taxAmount?.let { "Tax ${currencyFormatter.format(it)}" }
+                val breakdown = listOfNotNull(subText, taxText).joinToString(" · ")
+                if (breakdown.isNotBlank()) append("\n$breakdown")
+            }
+        }
+
+        activeDialog?.dismiss()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle("Transaction Options")
+            .setMessage(details)
+            .setPositiveButton("Edit") { _, _ ->
+                showEntryDialog(prefill = entry, editingEntryId = entry.id)
+            }
+            .setNegativeButton("Delete") { _, _ ->
+                confirmDeleteEntry(entry)
+            }
+            .setNeutralButton("Cancel", null)
+            .show()
+    }
+
+    private fun showEntryDialog(prefill: Entry? = null, editingEntryId: String? = null) {
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 28, 48, 12)
@@ -791,9 +823,15 @@ class MainActivity : Activity() {
         form.addView(paymentInput)
         form.addView(notesInput)
 
+        val dialogTitle = when {
+            editingEntryId != null -> "Edit Entry"
+            prefill != null -> "Review Entry"
+            else -> "New Entry"
+        }
+
         activeDialog?.dismiss()
         activeDialog = AlertDialog.Builder(this)
-            .setTitle(if (prefill != null) "Review Entry" else "New Entry")
+            .setTitle(dialogTitle)
             .setView(form)
             .setPositiveButton("Save") { _, _ ->
                 val amount = amountInput.text.toString().trim().toDoubleOrNull()
@@ -806,7 +844,7 @@ class MainActivity : Activity() {
                     categorySpinner.selectedItem.toString()
                 }
                 val entry = Entry(
-                    id = prefill?.id ?: UUID.randomUUID().toString(),
+                    id = editingEntryId ?: prefill?.id ?: UUID.randomUUID().toString(),
                     title = title,
                     amount = amount,
                     category = categorySpinner.selectedItem.toString(),
@@ -820,15 +858,25 @@ class MainActivity : Activity() {
                     receiptFingerprint = prefill?.receiptFingerprint.orEmpty()
                 )
 
+                val existingIndex = if (editingEntryId != null) {
+                    entries.indexOfFirst { it.id == editingEntryId }
+                } else {
+                    -1
+                }
+
                 val duplicateEntry = entries.firstOrNull { existing ->
-                    (entry.receiptFingerprint.isNotBlank() && existing.receiptFingerprint == entry.receiptFingerprint) ||
-                        (entry.receiptNumber.isNotBlank() &&
-                            existing.receiptNumber.equals(entry.receiptNumber, ignoreCase = true) &&
-                            abs(existing.amount - entry.amount) < 0.01)
+                    existing.id != editingEntryId && (
+                        (entry.receiptFingerprint.isNotBlank() && existing.receiptFingerprint == entry.receiptFingerprint) ||
+                            (entry.receiptNumber.isNotBlank() &&
+                                existing.receiptNumber.equals(entry.receiptNumber, ignoreCase = true) &&
+                                abs(existing.amount - entry.amount) < 0.01)
+                        )
                 }
 
                 fun commitEntry() {
-                    val existingExpenses = entries.filter { it.kind.equals("expense", true) }
+                    val existingExpenses = entries.filter {
+                        it.id != editingEntryId && it.kind.equals("expense", true)
+                    }
                     val avgExpense = if (existingExpenses.isNotEmpty()) {
                         existingExpenses.sumOf { it.amount } / existingExpenses.size
                     } else {
@@ -840,10 +888,17 @@ class MainActivity : Activity() {
                         ""
                     }
 
-                    entries.add(0, entry)
-                    saveLocalEntries()
-                    render()
-                    updateStatus("Saved ${currencyFormatter.format(amount)} under ${entry.category}$anomalyNote")
+                    if (existingIndex >= 0) {
+                        entries[existingIndex] = entry
+                        saveLocalEntries()
+                        render()
+                        updateStatus("Updated ${entry.title} (${currencyFormatter.format(amount)})$anomalyNote")
+                    } else {
+                        entries.add(0, entry)
+                        saveLocalEntries()
+                        render()
+                        updateStatus("Saved ${currencyFormatter.format(amount)} under ${entry.category}$anomalyNote")
+                    }
                 }
 
                 if (duplicateEntry != null) {
@@ -1027,7 +1082,7 @@ class MainActivity : Activity() {
         secondaryBar.addView(exportBtn)
 
         status = TextView(this).apply {
-            text = "Ready · Tap any transaction to delete"
+            text = "Ready · Tap any transaction to edit or delete"
             textSize = 12f
             setTextColor(muted)
             setPadding(0, 4, 0, 16)
@@ -1145,13 +1200,142 @@ class MainActivity : Activity() {
     }
 
     private fun buildEntriesList(): LinearLayout {
-        val filtered = if (selectedCategory == "All") {
-            entries
-        } else {
-            entries.filter { it.category.equals(selectedCategory, ignoreCase = true) }
+        val kindOptions = listOf("All", "Expense", "Income")
+        val paymentOptions = listOf("All", "UPI", "Cash", "Card", "Camera OCR")
+
+        val query = searchQuery.trim().lowercase(Locale.ROOT)
+        val filtered = entries.filter { item ->
+            val matchesCategory = selectedCategory == "All" ||
+                item.category.equals(selectedCategory, ignoreCase = true)
+
+            val matchesKind = when (selectedKind) {
+                "Expense" -> item.kind.equals("expense", ignoreCase = true)
+                "Income" -> item.kind.equals("income", ignoreCase = true)
+                else -> true
+            }
+
+            val matchesPayment = selectedPayment == "All" ||
+                item.paymentMethod.equals(selectedPayment, ignoreCase = true)
+
+            val matchesSearch = query.isEmpty() ||
+                item.title.lowercase(Locale.ROOT).contains(query) ||
+                item.category.lowercase(Locale.ROOT).contains(query) ||
+                item.paymentMethod.lowercase(Locale.ROOT).contains(query) ||
+                item.receiptNumber.lowercase(Locale.ROOT).contains(query) ||
+                item.description.lowercase(Locale.ROOT).contains(query)
+
+            matchesCategory && matchesKind && matchesPayment && matchesSearch
         }
 
         val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        container.addView(cardContainer(paddingV = 16, paddingH = 18, bottomMargin = 14).apply {
+            val searchRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 10 }
+            }
+
+            val searchInput = EditText(this@MainActivity).apply {
+                hint = "Search title, receipt #, notes..."
+                textSize = 13f
+                singleLine = true
+                setTextColor(ink)
+                setText(searchQuery)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = 8
+                }
+            }
+
+            val applySearchBtn = pillButton("Find", outlined = false) {
+                searchQuery = searchInput.text.toString()
+                render()
+            }
+
+            val clearBtn = pillButton("Reset", outlined = true) {
+                searchQuery = ""
+                selectedCategory = "All"
+                selectedKind = "All"
+                selectedPayment = "All"
+                render()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { leftMargin = 6 }
+            }
+
+            searchRow.addView(searchInput)
+            searchRow.addView(applySearchBtn)
+            searchRow.addView(clearBtn)
+            addView(searchRow)
+
+            val dropdownRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+
+            val kindSpinner = Spinner(this@MainActivity).apply {
+                adapter = ArrayAdapter(
+                    this@MainActivity,
+                    android.R.layout.simple_spinner_dropdown_item,
+                    kindOptions
+                )
+                setSelection(kindOptions.indexOf(selectedKind).coerceAtLeast(0))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = 8
+                }
+                onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                    override fun onItemSelected(
+                        parent: AdapterView<*>?,
+                        view: View?,
+                        position: Int,
+                        id: Long
+                    ) {
+                        val chosen = kindOptions[position]
+                        if (chosen != selectedKind) {
+                            selectedKind = chosen
+                            render()
+                        }
+                    }
+
+                    override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+                }
+            }
+
+            val paymentSpinner = Spinner(this@MainActivity).apply {
+                adapter = ArrayAdapter(
+                    this@MainActivity,
+                    android.R.layout.simple_spinner_dropdown_item,
+                    paymentOptions
+                )
+                setSelection(paymentOptions.indexOf(selectedPayment).coerceAtLeast(0))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                    override fun onItemSelected(
+                        parent: AdapterView<*>?,
+                        view: View?,
+                        position: Int,
+                        id: Long
+                    ) {
+                        val chosen = paymentOptions[position]
+                        if (chosen != selectedPayment) {
+                            selectedPayment = chosen
+                            render()
+                        }
+                    }
+
+                    override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+                }
+            }
+
+            dropdownRow.addView(kindSpinner)
+            dropdownRow.addView(paymentSpinner)
+            addView(dropdownRow)
+        })
 
         container.addView(TextView(this).apply {
             text = "Transactions (${filtered.size})"
@@ -1164,13 +1348,17 @@ class MainActivity : Activity() {
         if (filtered.isEmpty()) {
             container.addView(cardContainer(paddingV = 26, paddingH = 26, bottomMargin = 14).apply {
                 addView(TextView(this@MainActivity).apply {
-                    text = if (selectedCategory == "All") "No entries yet" else "No entries in $selectedCategory"
+                    text = if (entries.isEmpty()) "No entries yet" else "No matching entries"
                     textSize = 15f
                     setTypeface(typeface, Typeface.BOLD)
                     setTextColor(ink)
                 })
                 addView(TextView(this@MainActivity).apply {
-                    text = "Tap + Add, Quick AI Add, or Scan Doc (OCR) to record your first entry."
+                    text = if (entries.isEmpty()) {
+                        "Tap + Add, Quick AI Add, or Scan Doc (OCR) to record your first entry."
+                    } else {
+                        "Adjust your search or category/kind/payment filters, or tap Reset."
+                    }
                     textSize = 13f
                     setTextColor(muted)
                     setPadding(0, 6, 0, 0)
@@ -1183,7 +1371,7 @@ class MainActivity : Activity() {
             val row = cardContainer(paddingV = 18, paddingH = 22, bottomMargin = 12).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setOnClickListener { confirmDeleteEntry(item) }
+                setOnClickListener { showEntryActionsDialog(item) }
             }
 
             val leftCol = LinearLayout(this).apply {
@@ -1202,6 +1390,7 @@ class MainActivity : Activity() {
             val meta = listOfNotNull(
                 item.category.takeIf { it.isNotBlank() },
                 item.paymentMethod.takeIf { it.isNotBlank() },
+                item.receiptNumber.takeIf { it.isNotBlank() }?.let { "#$it" },
                 dateText.takeIf { it.isNotBlank() }
             ).joinToString(" · ")
 
