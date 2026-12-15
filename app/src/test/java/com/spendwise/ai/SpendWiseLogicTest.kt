@@ -138,7 +138,7 @@ class SpendWiseLogicTest {
         } ?: "Scanned Receipt"
 
         val receiptNumber = lines.firstNotNullOfOrNull { line ->
-            Regex("""(?i)\b(?:inv(?:oice)?|bill|receipt|rcpt|txn|ref)(?:\s*(?:no|num|number|#))?[\s:.-]*([A-Z0-9/-]{3,24})\b""")
+            Regex("""(?i)\b(?:inv(?:oice)?|bill|receipt|rcpt|txn|ref)(?:\s*(?:no\.?|num|number|#))?[\s:.-]*([A-Z0-9/-]{3,24})\b""")
                 .find(line)
                 ?.groupValues
                 ?.get(1)
@@ -210,12 +210,12 @@ class SpendWiseLogicTest {
             else -> "Shopping"
         }
 
-        val normalizedSig = rawText.lowercase(Locale.ROOT)
+        val normalizedSig = rawText.lowercase(Locale.US)
             .replace(Regex("""[^a-z0-9.]+"""), " ")
             .trim()
             .take(180)
         val fingerprintSource = if (normalizedSig.isNotBlank()) {
-            "${receiptNumber.uppercase(Locale.ROOT)}|${"%.2f".format(Locale.US, amount)}|$normalizedSig"
+            "${receiptNumber.uppercase(Locale.US)}|${"%.2f".format(Locale.US, amount)}|$normalizedSig"
         } else {
             "$sourceUri|${"%.2f".format(Locale.US, amount)}"
         }
@@ -248,6 +248,33 @@ class SpendWiseLogicTest {
                         existing.receiptNumber.equals(candidate.receiptNumber, ignoreCase = true) &&
                         abs(existing.amount - candidate.amount) < 0.01)
                 )
+        }
+    }
+
+    private fun filterEntries(
+        items: List<TestEntry>,
+        category: String = "All",
+        kind: String = "All",
+        payment: String = "All",
+        query: String = ""
+    ): List<TestEntry> {
+        val needle = query.trim().lowercase(Locale.US)
+        return items.filter { item ->
+            val matchesCategory = category == "All" || item.category.equals(category, ignoreCase = true)
+            val matchesKind = when (kind) {
+                "Expense" -> item.kind.equals("expense", ignoreCase = true)
+                "Income" -> item.kind.equals("income", ignoreCase = true)
+                else -> true
+            }
+            val matchesPayment = payment == "All" || item.paymentMethod.equals(payment, ignoreCase = true)
+            val matchesSearch = needle.isEmpty() ||
+                item.title.lowercase(Locale.US).contains(needle) ||
+                item.category.lowercase(Locale.US).contains(needle) ||
+                item.paymentMethod.lowercase(Locale.US).contains(needle) ||
+                item.receiptNumber.lowercase(Locale.US).contains(needle) ||
+                item.description.lowercase(Locale.US).contains(needle)
+
+            matchesCategory && matchesKind && matchesPayment && matchesSearch
         }
     }
 
@@ -324,6 +351,27 @@ class SpendWiseLogicTest {
         val distinctEntry = editedSameInvoice.copy(id = "e4", receiptNumber = "RCP-102", amount = 500.0)
         assertNull(findDuplicate(listOf(first), distinctEntry))
         assertFalse(first.receiptFingerprint == distinctEntry.receiptFingerprint)
+    }
+
+    @Test
+    fun filtersEntriesByCategoryKindPaymentAndSearchQuery() {
+        val sample = listOf(
+            TestEntry("1", "Benne Dose", 120.0, "Food", "expense", receiptNumber = "INV-1", paymentMethod = "UPI"),
+            TestEntry("2", "Petrol Pump", 650.0, "Transport", "expense", receiptNumber = "INV-2", paymentMethod = "Card"),
+            TestEntry("3", "Freelance Payout", 12000.0, "Other", "income", paymentMethod = "UPI")
+        )
+
+        val foodUpi = filterEntries(sample, category = "Food", kind = "Expense", payment = "UPI")
+        assertEquals(1, foodUpi.size)
+        assertEquals("1", foodUpi.first().id)
+
+        val byInvoice = filterEntries(sample, query = "inv-2")
+        assertEquals(1, byInvoice.size)
+        assertEquals("Petrol Pump", byInvoice.first().title)
+
+        val incomeOnly = filterEntries(sample, kind = "Income")
+        assertEquals(1, incomeOnly.size)
+        assertEquals("3", incomeOnly.first().id)
     }
 
     @Test
