@@ -38,11 +38,10 @@ class SpendWiseLogicTest {
         "Other"
     )
 
-    private val amountPattern = Regex("""[0-9]+(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?""")
+    private val numberPattern = Regex("""[0-9]+(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?""")
 
     private fun extractNumberFromLine(line: String): Double? {
-        val match = amountPattern.find(line)
-        return match?.value?.replace(",", "")?.toDoubleOrNull()
+        return numberPattern.find(line)?.value?.replace(",", "")?.toDoubleOrNull()
     }
 
     private fun parseNaturalLanguageEntry(text: String): TestEntry {
@@ -50,6 +49,7 @@ class SpendWiseLogicTest {
             """(?:₹|INR|Rs\.?)\s*([0-9]+(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?)""",
             RegexOption.IGNORE_CASE
         ).find(text)
+
         val amount = currencyMatch?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull()
             ?: extractNumberFromLine(text)
             ?: 0.0
@@ -84,7 +84,7 @@ class SpendWiseLogicTest {
         val cleanTitle = text
             .replace(Regex("""(?i)\b(paid|spent|received|credited|via|using|for|on|rs\.?|inr)\b"""), " ")
             .replace("₹", " ")
-            .replace(amountPattern, " ")
+            .replace(numberPattern, " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
             .take(36)
@@ -101,6 +101,23 @@ class SpendWiseLogicTest {
         )
     }
 
+    private fun extractReceiptNumber(lines: List<String>): String {
+        val labelRegex = Regex(
+            """(?i)\b(?:inv(?:oice)?|bill|receipt|rcpt|txn|ref)(?:\s*(?:no\.?|num|number|#))?[\s:.-]*([A-Za-z0-9][A-Za-z0-9/_-]{2,23})"""
+        )
+        for (line in lines) {
+            if (line.contains("gstin", ignoreCase = true)) continue
+            val match = labelRegex.find(line)
+            if (match != null) {
+                val candidate = match.groupValues[1].trim('-', '.', ':', '#')
+                if (candidate.length >= 3) {
+                    return candidate
+                }
+            }
+        }
+        return ""
+    }
+
     private fun parseReceiptText(rawText: String, sourceUri: String): TestEntry {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val merchantLine = lines.firstOrNull { line ->
@@ -111,12 +128,7 @@ class SpendWiseLogicTest {
                 !line.contains("subtotal", ignoreCase = true)
         } ?: "Scanned Receipt"
 
-        val receiptNumber = lines.firstNotNullOfOrNull { line ->
-            val match = Regex(
-                """(?i)\b(?:inv(?:oice)?|bill|receipt|rcpt|txn|ref)(?:\s*(?:no\.?|num|number|#))?[\s:.-]*([A-Za-z0-9/_-]{3,24})"""
-            ).find(line)
-            match?.groupValues?.get(1)?.trim('-', '.', ':')
-        }.orEmpty()
+        val receiptNumber = extractReceiptNumber(lines)
 
         val subtotal = lines.firstNotNullOfOrNull { line ->
             if (line.contains("subtotal", ignoreCase = true) || line.contains("sub total", ignoreCase = true)) {
@@ -137,19 +149,21 @@ class SpendWiseLogicTest {
         }
         val taxAmount = if (taxMatches.isNotEmpty()) taxMatches.sum() else null
 
-        val candidates = mutableListOf<Double>()
+        val totalCandidates = mutableListOf<Double>()
+        val fallbackCandidates = mutableListOf<Double>()
         lines.reversed().forEach { line ->
             val looksLikeTotal = listOf("total", "grand", "amount", "₹", "rs")
                 .any { line.contains(it, ignoreCase = true) }
-            amountPattern.findAll(line).forEach { match ->
+            numberPattern.findAll(line).forEach { match ->
                 val cleaned = match.value.replace(",", "").toDoubleOrNull()
                 if (cleaned != null && cleaned > 0.0) {
-                    if (looksLikeTotal) candidates.add(0, cleaned) else candidates.add(cleaned)
+                    if (looksLikeTotal) totalCandidates.add(cleaned) else fallbackCandidates.add(cleaned)
                 }
             }
         }
 
-        val amount = candidates.firstOrNull()
+        val amount = totalCandidates.firstOrNull()
+            ?: fallbackCandidates.firstOrNull()
             ?: if (subtotal != null || taxAmount != null) (subtotal ?: 0.0) + (taxAmount ?: 0.0) else 0.0
 
         val guessedCategory = when {
