@@ -419,7 +419,11 @@ class MainActivity : Activity() {
                 val base = config.first + "/rest/v1/finance_entries"
                 val local = synchronized(entries) { entries.toList() }
                 local.forEach { entry ->
-                    val payload = JSONObject().put("id", entry.id).put("title", entry.title).put("amount", entry.amount)
+                    val payload = JSONObject()
+                    .put("id", entry.id)
+                    .put("user_id", id)
+                    .put("title", entry.title)
+                    .put("amount", entry.amount)
                         .put("category", entry.category).put("kind", entry.kind).put("created_at", isoDate(entry.date))
                         .put("receipt_number", entry.receiptNumber).put("subtotal", entry.subtotal)
                         .put("tax_amount", entry.taxAmount).put("payment_method", entry.paymentMethod)
@@ -427,7 +431,7 @@ class MainActivity : Activity() {
                         .put("receipt_fingerprint", entry.receiptFingerprint)
                     request("$base?on_conflict=id", "POST", config.second, token, payload.toString(), "resolution=merge-duplicates,return=minimal")
                 }
-                val response = request("$base?select=id,title,amount,category,kind,created_at,receipt_number,subtotal,tax_amount,payment_method,currency,description,receipt_fingerprint&order=created_at.desc", "GET", config.second, token)
+                val response = request("$base?select=id,title,amount,category,kind,created_at,receipt_number,subtotal,tax_amount,payment_method,currency,description,receipt_fingerprint&user_id=eq.$id&order=created_at.desc", "GET", config.second, token)
                 val remote = JSONArray(response)
                 val merged = synchronized(entries) { entries.associateBy { it.id }.toMutableMap() }
                 for (i in 0 until remote.length()) {
