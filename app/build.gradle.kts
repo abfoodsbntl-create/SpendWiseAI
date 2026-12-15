@@ -76,4 +76,5 @@ dependencies {
 
     implementation("io.ktor:ktor-client-android:3.0.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.activity:activity-ktx:1.10.1")
 }
