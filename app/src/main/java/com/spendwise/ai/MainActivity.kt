@@ -3,6 +3,7 @@ package com.spendwise.ai
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
@@ -26,6 +27,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -90,6 +92,7 @@ class MainActivity : Activity() {
     private var userId: String? = null
     private var activeDialog: AlertDialog? = null
     private var pendingCameraFile: File? = null
+    private var pendingCameraUri: Uri? = null
 
     private val oauthRedirectUri = "spendwise://login-callback"
     private lateinit var status: TextView
@@ -127,17 +130,36 @@ class MainActivity : Activity() {
                 runOcrOnReceiptUri(uri, sourceLabel = uri.toString())
             }
             REQ_CAPTURE_RECEIPT -> {
+                val capturedUri = pendingCameraUri
                 val capturedFile = pendingCameraFile
-                if (capturedFile != null && capturedFile.exists() && capturedFile.length() > 0L) {
-                    runOcrOnReceiptUri(Uri.fromFile(capturedFile), sourceLabel = capturedFile.name)
+                if (capturedUri != null) {
+                    revokeUriPermission(
+                        capturedUri,
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                pendingCameraUri = null
+
+                if (capturedFile != null && capturedFile.exists() && capturedFile.length() > 0L && capturedUri != null) {
+                    runOcrOnReceiptUri(capturedUri, sourceLabel = capturedFile.name)
                     return
                 }
+                if (capturedUri != null) {
+                    runOcrOnReceiptUri(capturedUri, sourceLabel = capturedFile?.name ?: "camera_capture.jpg")
+                    return
+                }
+
                 @Suppress("DEPRECATION")
                 val thumbBitmap = data?.extras?.get("data") as? Bitmap
                 if (thumbBitmap != null) {
                     val savedFile = saveBitmapToCache(thumbBitmap)
                     if (savedFile != null) {
-                        runOcrOnReceiptUri(Uri.fromFile(savedFile), sourceLabel = savedFile.name)
+                        val thumbUri = FileProvider.getUriForFile(
+                            this,
+                            "${applicationContext.packageName}.capturefiles",
+                            savedFile
+                        )
+                        runOcrOnReceiptUri(thumbUri, sourceLabel = savedFile.name)
                         return
                     }
                 }
@@ -401,14 +423,33 @@ class MainActivity : Activity() {
         val photoFile = File(scanDir, "receipt_${System.currentTimeMillis()}.jpg")
         pendingCameraFile = photoFile
 
+        val authority = "${applicationContext.packageName}.capturefiles"
+        val photoUri = FileProvider.getUriForFile(this, authority, photoFile)
+        pendingCameraUri = photoUri
+
         val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            putExtra(MediaStore.EXTRA_OUTPUT, Uri.fromFile(photoFile))
+            putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        val resolvedActivities = packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        for (resolved in resolvedActivities) {
+            val pkg = resolved.activityInfo.packageName
+            grantUriPermission(
+                pkg,
+                photoUri,
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
         }
 
         try {
             startActivityForResult(intent, REQ_CAPTURE_RECEIPT)
         } catch (_: Exception) {
+            revokeUriPermission(
+                photoUri,
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+            pendingCameraUri = null
             updateStatus("No camera app found; opening gallery instead")
             launchReceiptPicker()
         }
@@ -487,11 +528,16 @@ class MainActivity : Activity() {
 
                 runOnUiThread {
                     updateStatus("Exported ${entries.size} rows to ${csvFile.name}")
+                    val shareUri = FileProvider.getUriForFile(
+                        this@MainActivity,
+                        "${applicationContext.packageName}.capturefiles",
+                        csvFile
+                    )
                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/csv"
                         putExtra(Intent.EXTRA_SUBJECT, "SpendWise AI Entries CSV")
-                        putExtra(Intent.EXTRA_TEXT, "Exported ${entries.size} SpendWise AI entries (${csvFile.absolutePath})")
-                        putExtra(Intent.EXTRA_STREAM, Uri.fromFile(csvFile))
+                        putExtra(Intent.EXTRA_TEXT, "Exported ${entries.size} SpendWise AI entries (${csvFile.name})")
+                        putExtra(Intent.EXTRA_STREAM, shareUri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     try {
@@ -580,14 +626,50 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun extractNumberFromLine(line: String): Double? {
+        val match = Regex("""([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})|[0-9]+(?:\.[0-9]{1,2})?)""")
+            .find(line)
+        return match?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull()
+    }
+
     private fun parseReceiptText(rawText: String, sourceUri: String): Entry {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val merchantLine = lines.firstOrNull { line ->
             line.any { it.isLetter() } &&
                 !line.contains("invoice", ignoreCase = true) &&
                 !line.contains("receipt", ignoreCase = true) &&
-                !line.contains("gst", ignoreCase = true)
+                !line.contains("gst", ignoreCase = true) &&
+                !line.contains("subtotal", ignoreCase = true)
         } ?: "Scanned Receipt"
+
+        val receiptNumber = lines.firstNotNullOfOrNull { line ->
+            Regex("""(?i)\b(?:inv(?:oice)?|bill|receipt|rcpt|txn|ref)[\s#:.-]*([A-Z0-9/-]{3,24})\b""")
+                .find(line)
+                ?.groupValues
+                ?.get(1)
+        }.orEmpty()
+
+        val subtotal = lines.firstNotNullOfOrNull { line ->
+            if (line.contains("subtotal", ignoreCase = true) || line.contains("sub total", ignoreCase = true)) {
+                extractNumberFromLine(line)
+            } else {
+                null
+            }
+        }
+
+        val taxMatches = lines.mapNotNull { line ->
+            val isTaxLine = line.contains("gst", ignoreCase = true) ||
+                line.contains("cgst", ignoreCase = true) ||
+                line.contains("sgst", ignoreCase = true) ||
+                line.contains("igst", ignoreCase = true) ||
+                line.contains("tax", ignoreCase = true)
+            if (isTaxLine && !line.contains("gstin", ignoreCase = true)) {
+                extractNumberFromLine(line)
+            } else {
+                null
+            }
+        }
+        val taxAmount = if (taxMatches.isNotEmpty()) taxMatches.sum() else null
 
         val numberRegex = Regex(
             """(?:₹|INR|Rs\.?|Total|Grand Total|Amount)?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})|[0-9]+(?:\.[0-9]{1,2})?)""",
@@ -609,7 +691,9 @@ class MainActivity : Activity() {
             }
         }
 
-        val amount = candidates.firstOrNull() ?: 0.0
+        val amount = candidates.firstOrNull()
+            ?: if (subtotal != null || taxAmount != null) (subtotal ?: 0.0) + (taxAmount ?: 0.0) else 0.0
+
         val guessedCategory = when {
             rawText.contains("food", ignoreCase = true) ||
                 rawText.contains("cafe", ignoreCase = true) ||
@@ -631,7 +715,16 @@ class MainActivity : Activity() {
             else -> "Shopping"
         }
 
-        val fingerprint = UUID.nameUUIDFromBytes("$sourceUri|$amount|${rawText.take(120)}".toByteArray()).toString()
+        val normalizedSig = rawText.lowercase(Locale.ROOT)
+            .replace(Regex("""[^a-z0-9.]+"""), " ")
+            .trim()
+            .take(180)
+        val fingerprintSource = if (normalizedSig.isNotBlank()) {
+            "${receiptNumber.uppercase(Locale.ROOT)}|${"%.2f".format(Locale.US, amount)}|$normalizedSig"
+        } else {
+            "$sourceUri|${"%.2f".format(Locale.US, amount)}"
+        }
+        val fingerprint = UUID.nameUUIDFromBytes(fingerprintSource.toByteArray()).toString()
 
         return Entry(
             id = UUID.randomUUID().toString(),
@@ -640,6 +733,9 @@ class MainActivity : Activity() {
             category = guessedCategory,
             kind = "expense",
             date = System.currentTimeMillis(),
+            receiptNumber = receiptNumber,
+            subtotal = subtotal,
+            taxAmount = taxAmount,
             paymentMethod = if (rawText.contains("upi", ignoreCase = true)) "UPI" else "Camera OCR",
             description = rawText.take(300),
             receiptFingerprint = fingerprint
@@ -716,27 +812,54 @@ class MainActivity : Activity() {
                     category = categorySpinner.selectedItem.toString(),
                     kind = kindSpinner.selectedItem.toString(),
                     date = prefill?.date ?: System.currentTimeMillis(),
+                    receiptNumber = prefill?.receiptNumber.orEmpty(),
+                    subtotal = prefill?.subtotal,
+                    taxAmount = prefill?.taxAmount,
                     paymentMethod = paymentInput.text.toString().trim().ifBlank { "UPI" },
                     description = notesInput.text.toString().trim(),
                     receiptFingerprint = prefill?.receiptFingerprint.orEmpty()
                 )
 
-                val existingExpenses = entries.filter { it.kind.equals("expense", true) }
-                val avgExpense = if (existingExpenses.isNotEmpty()) {
-                    existingExpenses.sumOf { it.amount } / existingExpenses.size
-                } else {
-                    0.0
-                }
-                val anomalyNote = if (entry.kind == "expense" && avgExpense > 0.0 && amount > avgExpense * 2.5) {
-                    " · AI Alert: Higher than usual (${currencyFormatter.format(avgExpense)} avg)"
-                } else {
-                    ""
+                val duplicateEntry = entries.firstOrNull { existing ->
+                    (entry.receiptFingerprint.isNotBlank() && existing.receiptFingerprint == entry.receiptFingerprint) ||
+                        (entry.receiptNumber.isNotBlank() &&
+                            existing.receiptNumber.equals(entry.receiptNumber, ignoreCase = true) &&
+                            abs(existing.amount - entry.amount) < 0.01)
                 }
 
-                entries.add(0, entry)
-                saveLocalEntries()
-                render()
-                updateStatus("Saved ${currencyFormatter.format(amount)} under ${entry.category}$anomalyNote")
+                fun commitEntry() {
+                    val existingExpenses = entries.filter { it.kind.equals("expense", true) }
+                    val avgExpense = if (existingExpenses.isNotEmpty()) {
+                        existingExpenses.sumOf { it.amount } / existingExpenses.size
+                    } else {
+                        0.0
+                    }
+                    val anomalyNote = if (entry.kind == "expense" && avgExpense > 0.0 && amount > avgExpense * 2.5) {
+                        " · AI Alert: Higher than usual (${currencyFormatter.format(avgExpense)} avg)"
+                    } else {
+                        ""
+                    }
+
+                    entries.add(0, entry)
+                    saveLocalEntries()
+                    render()
+                    updateStatus("Saved ${currencyFormatter.format(amount)} under ${entry.category}$anomalyNote")
+                }
+
+                if (duplicateEntry != null) {
+                    activeDialog?.dismiss()
+                    activeDialog = AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Possible Duplicate Receipt")
+                        .setMessage(
+                            "Matches '${duplicateEntry.title}' (${currencyFormatter.format(duplicateEntry.amount)}) " +
+                                "on ${dateFormatter.format(Date(duplicateEntry.date))}. Save anyway?"
+                        )
+                        .setPositiveButton("Save Anyway") { _, _ -> commitEntry() }
+                        .setNegativeButton("Discard", null)
+                        .show()
+                } else {
+                    commitEntry()
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()
