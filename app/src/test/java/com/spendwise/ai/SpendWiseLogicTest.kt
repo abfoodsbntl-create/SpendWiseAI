@@ -138,7 +138,7 @@ class SpendWiseLogicTest {
         } ?: "Scanned Receipt"
 
         val receiptNumber = lines.firstNotNullOfOrNull { line ->
-            Regex("""(?i)\b(?:inv(?:oice)?|bill|receipt|rcpt|txn|ref)[\s#:.-]*([A-Z0-9/-]{3,24})\b""")
+            Regex("""(?i)\b(?:inv(?:oice)?|bill|receipt|rcpt|txn|ref)(?:\s*(?:no|num|number|#))?[\s:.-]*([A-Z0-9/-]{3,24})\b""")
                 .find(line)
                 ?.groupValues
                 ?.get(1)
@@ -236,7 +236,11 @@ class SpendWiseLogicTest {
         )
     }
 
-    private fun findDuplicate(existingEntries: List<TestEntry>, candidate: TestEntry, ignoreId: String? = null): TestEntry? {
+    private fun findDuplicate(
+        existingEntries: List<TestEntry>,
+        candidate: TestEntry,
+        ignoreId: String? = null
+    ): TestEntry? {
         return existingEntries.firstOrNull { existing ->
             existing.id != ignoreId && (
                 (candidate.receiptFingerprint.isNotBlank() && existing.receiptFingerprint == candidate.receiptFingerprint) ||
@@ -315,6 +319,7 @@ class SpendWiseLogicTest {
         )
         val dupByInvoice = findDuplicate(listOf(first), editedSameInvoice)
         assertNotNull(dupByInvoice)
+        assertEquals("e1", dupByInvoice?.id)
 
         val distinctEntry = editedSameInvoice.copy(id = "e4", receiptNumber = "RCP-102", amount = 500.0)
         assertNull(findDuplicate(listOf(first), distinctEntry))
