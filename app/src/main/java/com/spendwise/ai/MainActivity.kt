@@ -1,5 +1,10 @@
 package com.spendwise.ai
 
+
+import android.net.Uri
+import android.util.Base64
+import java.security.MessageDigest
+import java.security.SecureRandom
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
@@ -55,16 +60,38 @@ class MainActivity : Activity() {
     private var currentTab = "Home"
     private var accessToken: String? = null
     private var userId: String? = null
+    private var signInDialog: AlertDialog? = null
+    private val oauthRedirectUri ="spendwise://login-callback"
+    private val refreshToken: String?
+    get() = prefs.getString("refresh_token", null)
+
     private lateinit var body: LinearLayout
     private lateinit var status: TextView
 
+    
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        accessToken = prefs.getString("access_token", null)
-        userId = prefs.getString("user_id", null)
-        budget = prefs.getFloat("monthly_budget", 25000f).toDouble()
-        loadLocalEntries()
-        render()
+    super.onCreate(savedInstanceState)
+    accessToken = prefs.getString("access_token", null)
+    userId = prefs.getString("user_id", null)
+    budget = prefs.getFloat(
+        "monthly_budget",
+        25000f
+    ).toDouble()
+    loadLocalEntries()
+    render()
+    handleOAuthCallback(intent)
+
+    if (accessToken != null && userId != null) {
+        restoreSession()
+    }
+}
+
+    override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleOAuthCallback(intent)
+}
+
     }
 
     override fun onDestroy() {
@@ -365,65 +392,432 @@ class MainActivity : Activity() {
         } else addScannedEntry()
     }
 
-    private fun accountDialog() {
-        if (userId != null) {
-            AlertDialog.Builder(this).setTitle("Cloud account").setMessage("Signed in · your transactions sync when online.\nLocal data remains available on this device.")
-                .setPositiveButton("Sync now") { _, _ -> syncCloud() }.setNeutralButton("Sign out") { _, _ ->
-                    accessToken = null; userId = null; prefs.edit().remove("access_token").remove("user_id").apply(); loadLocalEntries(); render()
-                }.setNegativeButton("Close", null).show()
-            return
-        }
-        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
-        val email = EditText(this).apply { hint = "Email"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS; setSingleLine(true) }
-       val password = EditText(this).apply {
-    hint = "Password"
-    inputType = InputType.TYPE_CLASS_TEXT or
-        InputType.TYPE_TEXT_VARIATION_PASSWORD
-    transformationMethod =
-        android.text.method.PasswordTransformationMethod.getInstance()
-    setSingleLine(true)
+    
+private fun generateCodeVerifier(): String {
+    val bytes = ByteArray(32)
+    SecureRandom().nextBytes(bytes)
+
+    return Base64.encodeToString(
+        bytes,
+        Base64.URL_SAFE or
+            Base64.NO_PADDING or
+            Base64.NO_WRAP
+    )
 }
 
-form.addView(email)
-form.addView(password)
-        AlertDialog.Builder(this).setTitle("Sign in to SpendWise").setMessage("Use your Supabase account. Your data stays available locally offline.").setView(form)
-            .setPositiveButton("Sign in", null).setNeutralButton("Create account", null).setNegativeButton("Cancel", null).create().also { dialog ->
-                dialog.setOnShowListener {
-                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { authenticate(email.text.toString().trim(), password.text.toString(), false) }
-                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { authenticate(email.text.toString().trim(), password.text.toString(), true) }
+private fun generateCodeChallenge(verifier: String): String {
+    val hash = MessageDigest.getInstance("SHA-256")
+        .digest(verifier.toByteArray(Charsets.US_ASCII))
+
+    return Base64.encodeToString(
+        hash,
+        Base64.URL_SAFE or
+            Base64.NO_PADDING or
+            Base64.NO_WRAP
+    )
+}
+
+private fun signInWithGoogle() {
+    try {
+        val config = supabaseConfig()
+            ?: throw IllegalStateException(
+                "Supabase configuration missing"
+            )
+
+        val verifier = generateCodeVerifier()
+        val challenge = generateCodeChallenge(verifier)
+
+        prefs.edit()
+            .putString("oauth_code_verifier", verifier)
+            .apply()
+
+        val authUrl = Uri.parse(
+            "${config.first}/auth/v1/authorize"
+        ).buildUpon()
+            .appendQueryParameter("provider", "google")
+            .appendQueryParameter(
+                "redirect_to",
+                oauthRedirectUri
+            )
+            .appendQueryParameter(
+                "code_challenge",
+                challenge
+            )
+            .appendQueryParameter(
+                "code_challenge_method",
+                "s256"
+            )
+            .build()
+
+        startActivity(
+            Intent(Intent.ACTION_VIEW, authUrl)
+        )
+
+    } catch (e: Exception) {
+        toast(e.message ?: "Google sign-in unavailable")
+    }
+}
+
+private fun handleOAuthCallback(intent: Intent?) {
+    val uri = intent?.data ?: return
+
+    if (
+        uri.scheme != "spendwise" ||
+        uri.host != "login-callback"
+    ) return
+
+    val error = uri.getQueryParameter("error_description")
+        ?: uri.getQueryParameter("error")
+
+    if (error != null) {
+        toast("Google sign-in failed: $error")
+        return
+    }
+
+    val code = uri.getQueryParameter("code")
+
+    if (code.isNullOrBlank()) {
+        toast("Authorization code missing")
+        return
+    }
+
+    val verifier = prefs.getString(
+        "oauth_code_verifier",
+        null
+    )
+
+    if (verifier.isNullOrBlank()) {
+        toast("Login expired. Please try again.")
+        return
+    }
+
+    exchangeOAuthCode(code, verifier)
+}
+
+private fun exchangeOAuthCode(
+    code: String,
+    verifier: String
+) {
+    worker.execute {
+        try {
+            val config = supabaseConfig()
+                ?: throw IllegalStateException(
+                    "Supabase configuration missing"
+                )
+
+            val response = request(
+                "${config.first}/auth/v1/token?grant_type=pkce",
+                "POST",
+                config.second,
+                null,
+                JSONObject()
+                    .put("auth_code", code)
+                    .put("code_verifier", verifier)
+                    .toString()
+            )
+
+            val session = JSONObject(response)
+
+            saveSession(session)
+
+            runOnUiThread {
+                prefs.edit()
+                    .remove("oauth_code_verifier")
+                    .apply()
+
+                signInDialog?.dismiss()
+                signInDialog = null
+
+                loadLocalEntries()
+                render()
+
+                toast("Google sign-in successful")
+                syncCloud()
+            }
+
+        } catch (e: Exception) {
+            runOnUiThread {
+                toast(
+                    e.message ?: "Google authentication failed"
+                )
+            }
+        }
+    }
+}
+
+    private fun saveSession(session: JSONObject) {
+    val token = session.optString("access_token")
+    val refresh = session.optString("refresh_token")
+    val id = session.optJSONObject("user")
+        ?.optString("id")
+
+    require(token.isNotBlank()) {
+        "Access token missing"
+    }
+
+    require(refresh.isNotBlank()) {
+        "Refresh token missing"
+    }
+
+    require(!id.isNullOrBlank()) {
+        "User ID missing"
+    }
+
+    val expiresIn = session.optLong("expires_in", 3600L)
+
+    accessToken = token
+    userId = id
+
+    prefs.edit()
+        .putString("access_token", token)
+        .putString("refresh_token", refresh)
+        .putString("user_id", id)
+        .putLong(
+            "token_expires_at",
+            System.currentTimeMillis() + expiresIn * 1000L
+        )
+        .apply()
+}
+    
+private fun restoreSession() {
+    worker.execute {
+        try {
+            val token = refreshSessionIfNeeded()
+
+            if (token != null) {
+                syncCloud()
+            } else {
+                runOnUiThread {
+                    toast("Please sign in again to enable cloud sync")
                 }
-                dialog.show()
+            }
+        } catch (e: Exception) {
+            runOnUiThread {
+                toast("Cloud session unavailable. Local data is safe.")
+            }
+        }
+    }
+}
+
+    private fun refreshSessionIfNeeded(): String? {
+    val currentToken = accessToken ?: return null
+    val refresh = refreshToken ?: return currentToken
+
+    val expiresAt = prefs.getLong("token_expires_at", 0L)
+
+    if (expiresAt > System.currentTimeMillis() + 60_000L) {
+        return currentToken
+    }
+
+    val config = supabaseConfig() ?: return null
+
+    val response = request(
+        "${config.first}/auth/v1/token?grant_type=refresh_token",
+        "POST",
+        config.second,
+        null,
+        JSONObject()
+            .put("refresh_token", refresh)
+            .toString()
+    )
+
+    val session = JSONObject(response)
+
+    saveSession(session)
+
+    return accessToken
+}
+
+
+    private fun accountDialog() {
+    if (userId != null) {
+        AlertDialog.Builder(this)
+            .setTitle("Cloud account")
+            .setMessage(
+                "Signed in. Your transactions sync when online."
+            )
+            .setPositiveButton("Sync now") { _, _ ->
+                syncCloud()
+            }
+            .setNeutralButton("Sign out") { _, _ ->
+                accessToken = null
+                userId = null
+
+                prefs.edit()
+                    .remove("access_token")
+                    .remove("refresh_token")
+                    .remove("user_id")
+                    .remove("token_expires_at")
+                    .apply()
+
+                loadLocalEntries()
+                render()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+
+        return
+    }
+
+    val form = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(22), dp(10), dp(22), 0)
+    }
+
+    form.addView(
+        actionButton(
+            "G   Continue with Google",
+            outlined = true
+        ) {
+            signInWithGoogle()
+        },
+        LinearLayout.LayoutParams(-1, dp(48))
+    )
+
+    form.addView(
+        label("Or continue with email", 13f, muted).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(15), 0, dp(10))
+        }
+    )
+
+    val email = EditText(this).apply {
+        hint = "Email address"
+        inputType = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+        setSingleLine(true)
+    }
+
+    val password = EditText(this).apply {
+        hint = "Password"
+        inputType = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_VARIATION_PASSWORD
+        transformationMethod =
+            android.text.method.PasswordTransformationMethod.getInstance()
+        setSingleLine(true)
+    }
+
+    form.addView(email)
+    form.addView(password)
+
+    val dialog = AlertDialog.Builder(this)
+        .setTitle("Sign in to SpendWise")
+        .setMessage("Access your finances securely.")
+        .setView(form)
+        .setPositiveButton("Sign in", null)
+        .setNeutralButton("Create account", null)
+        .setNegativeButton("Cancel", null)
+        .create()
+
+    dialog.setOnShowListener {
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            .setOnClickListener {
+                authenticate(
+                    email.text.toString().trim(),
+                    password.text.toString(),
+                    false
+                )
+            }
+
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+            .setOnClickListener {
+                authenticate(
+                    email.text.toString().trim(),
+                    password.text.toString(),
+                    true
+                )
             }
     }
 
-    private fun authenticate(email: String, password: String, signup: Boolean) {
-        if (email.isBlank() || password.length < 6) { toast("Enter a valid email and a password of at least 6 characters"); return }
-        worker.execute {
-            try {
-                val config = supabaseConfig() ?: throw IllegalStateException("Configure supabase.url and supabase.publishableKey in local.properties")
-                val endpoint = if (signup) "/auth/v1/signup" else "/auth/v1/token?grant_type=password"
-                val result = request(config.first + endpoint, "POST", config.second, null, JSONObject().put("email", email).put("password", password).toString())
-                val json = JSONObject(result)
-                val token = json.optString("access_token").takeIf { it.isNotBlank() }
-                val id = json.optJSONObject("user")?.optString("id")?.takeIf { !it.isNullOrBlank() }
-                runOnUiThread {
-                    if (token == null || id == null) {
-                        toast(if (signup) "Account created. Verify your email, then sign in." else "Sign-in response was incomplete")
-                    } else {
-                        accessToken = token; userId = id
-                        prefs.edit().putString("access_token", token).putString("user_id", id).apply()
-                        loadLocalEntries(); render(); toast("Signed in · syncing your transactions"); syncCloud()
-                    }
-                }
-            } catch (error: Exception) { runOnUiThread { toast(error.message ?: "Sign in failed. Check your connection and Supabase setup.") } }
-        }
+    signInDialog = dialog
+    dialog.show()
+}
+
+
+   
+    private fun authenticate(
+    email: String,
+    password: String,
+    signup: Boolean
+) {
+    if (email.isBlank() || password.length < 6) {
+        toast("Enter a valid email and password of at least 6 characters")
+        return
     }
 
+    worker.execute {
+        try {
+            val config = supabaseConfig()
+                ?: throw IllegalStateException(
+                    "Supabase configuration missing"
+                )
+
+            val endpoint = if (signup) {
+                "/auth/v1/signup"
+            } else {
+                "/auth/v1/token?grant_type=password"
+            }
+
+            val response = request(
+                config.first + endpoint,
+                "POST",
+                config.second,
+                null,
+                JSONObject()
+                    .put("email", email)
+                    .put("password", password)
+                    .toString()
+            )
+
+            val session = JSONObject(response)
+
+            val token = session.optString("access_token")
+            val id = session.optJSONObject("user")
+                ?.optString("id")
+
+            if (token.isBlank() || id.isNullOrBlank()) {
+                runOnUiThread {
+                    toast(
+                        if (signup) {
+                            "Account created. Verify your email, then sign in."
+                        } else {
+                            "Sign-in response incomplete"
+                        }
+                    )
+                }
+                return@execute
+            }
+
+            saveSession(session)
+
+            runOnUiThread {
+                signInDialog?.dismiss()
+                signInDialog = null
+
+                loadLocalEntries()
+                render()
+
+                toast("Signed in successfully")
+                syncCloud()
+            }
+
+        } catch (e: Exception) {
+            runOnUiThread {
+                toast(e.message ?: "Authentication failed")
+            }
+        }
+    }
+}
+
+
     private fun syncCloud() {
-        val token = accessToken ?: return
         val id = userId ?: return
         worker.execute {
-            try {
+        try {
+        val token = refreshSessionIfNeeded()
+            ?: throw IllegalStateException(
+                "Please sign in again"
+            )
                 val config = supabaseConfig() ?: throw IllegalStateException("Supabase is not configured")
                 val base = config.first + "/rest/v1/finance_entries"
                 val local = synchronized(entries) { entries.toList() }
