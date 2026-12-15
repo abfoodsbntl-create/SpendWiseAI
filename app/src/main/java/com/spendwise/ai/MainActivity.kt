@@ -79,10 +79,15 @@ class MainActivity : Activity() {
     private val danger = Color.rgb(176, 42, 42)
     private val borderColor = Color.rgb(222, 230, 226)
 
-    private val currencyFormatter = NumberFormat.getCurrencyInstance(Locale("en", "IN")).apply {
+    private val indiaLocale: Locale = Locale.Builder()
+        .setLanguage("en")
+        .setRegion("IN")
+        .build()
+
+    private val currencyFormatter = NumberFormat.getCurrencyInstance(indiaLocale).apply {
         maximumFractionDigits = 2
     }
-    private val dateFormatter = SimpleDateFormat("dd MMM yyyy", Locale("en", "IN"))
+    private val dateFormatter = SimpleDateFormat("dd MMM yyyy", indiaLocale)
     private val csvTimestampFormatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
 
     private val entries = mutableListOf<Entry>()
@@ -647,10 +652,10 @@ class MainActivity : Activity() {
         } ?: "Scanned Receipt"
 
         val receiptNumber = lines.firstNotNullOfOrNull { line ->
-            Regex("""(?i)\b(?:inv(?:oice)?|bill|receipt|rcpt|txn|ref)[\s#:.-]*([A-Z0-9/-]{3,24})\b""")
-                .find(line)
-                ?.groupValues
-                ?.get(1)
+            val match = Regex(
+                """(?i)\b(?:inv(?:oice)?|bill|receipt|rcpt|txn|ref)(?:\s*(?:no\.?|num|number|#))?[\s:.-]*([A-Za-z0-9/_-]{3,24})"""
+            ).find(line)
+            match?.groupValues?.get(1)?.trim('-', '.', ':')
         }.orEmpty()
 
         val subtotal = lines.firstNotNullOfOrNull { line ->
@@ -1240,16 +1245,16 @@ class MainActivity : Activity() {
             }
 
             val searchInput = EditText(this@MainActivity).apply {
-            hint = "Search title, receipt #, notes..."
-            textSize = 13f
-            maxLines = 1
-            inputType = InputType.TYPE_CLASS_TEXT
-            setTextColor(ink)
-            setText(searchQuery)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            rightMargin = 8
+                hint = "Search title, receipt #, notes..."
+                textSize = 13f
+                maxLines = 1
+                inputType = InputType.TYPE_CLASS_TEXT
+                setTextColor(ink)
+                setText(searchQuery)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = 8
+                }
             }
-        }
 
             val applySearchBtn = pillButton("Find", outlined = false) {
                 searchQuery = searchInput.text.toString()
