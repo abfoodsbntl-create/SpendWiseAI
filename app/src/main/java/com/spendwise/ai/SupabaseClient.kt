@@ -5,13 +5,13 @@ import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.auth.Auth
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.storage.Storage
-import io.github.jan.supabase.auth.handleDeeplinks
 
 object SupabaseClient {
 
     val client by lazy {
-        val url = BuildConfig.SUPABASE_URL
-        val key = BuildConfig.SUPABASE_PUBLISHABLE_KEY
+
+        val url = BuildConfig.SUPABASE_URL.trim()
+        val key = BuildConfig.SUPABASE_PUBLISHABLE_KEY.trim()
 
         require(url.isNotBlank()) {
             "Supabase URL is not configured"
@@ -19,6 +19,10 @@ object SupabaseClient {
 
         require(key.isNotBlank()) {
             "Supabase publishable key is not configured"
+        }
+
+        require(url.startsWith("https://")) {
+            "Invalid Supabase URL"
         }
 
         createSupabaseClient(
