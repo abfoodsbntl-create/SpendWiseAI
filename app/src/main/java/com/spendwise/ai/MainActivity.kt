@@ -3,14 +3,16 @@ package com.spendwise.ai
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.text.InputType
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -23,11 +25,8 @@ import android.widget.Spinner
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.File
+import java.io.FileOutputStream
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -57,6 +56,7 @@ private data class Entry(
 class MainActivity : Activity() {
     companion object {
         private const val REQ_PICK_RECEIPT = 1004
+        private const val REQ_CAPTURE_RECEIPT = 1005
     }
 
     private val prefs by lazy { getSharedPreferences("spendwise", MODE_PRIVATE) }
@@ -76,14 +76,16 @@ class MainActivity : Activity() {
         maximumFractionDigits = 2
     }
     private val dateFormatter = SimpleDateFormat("dd MMM yyyy", Locale("en", "IN"))
+    private val csvTimestampFormatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
 
     private val entries = mutableListOf<Entry>()
     private var budget = 25000.0
-    private var activeScreen = "Overview" // "Overview" or "Analytics"
+    private var activeScreen = "Overview"
     private var selectedCategory = "All"
     private var accessToken: String? = null
     private var userId: String? = null
     private var activeDialog: AlertDialog? = null
+    private var pendingCameraFile: File? = null
 
     private val oauthRedirectUri = "spendwise://login-callback"
     private lateinit var status: TextView
@@ -113,9 +115,41 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Activity")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_PICK_RECEIPT && resultCode == RESULT_OK) {
-            val uri = data?.data ?: return
-            runOcrOnReceiptUri(uri)
+        if (resultCode != RESULT_OK) return
+
+        when (requestCode) {
+            REQ_PICK_RECEIPT -> {
+                val uri = data?.data ?: return
+                runOcrOnReceiptUri(uri, sourceLabel = uri.toString())
+            }
+            REQ_CAPTURE_RECEIPT -> {
+                val capturedFile = pendingCameraFile
+                if (capturedFile != null && capturedFile.exists() && capturedFile.length() > 0L) {
+                    runOcrOnReceiptUri(Uri.fromFile(capturedFile), sourceLabel = capturedFile.name)
+                    return
+                }
+                @Suppress("DEPRECATION")
+                val thumbBitmap = data?.extras?.get("data") as? Bitmap
+                if (thumbBitmap != null) {
+                    val savedFile = saveBitmapToCache(thumbBitmap)
+                    if (savedFile != null) {
+                        runOcrOnReceiptUri(Uri.fromFile(savedFile), sourceLabel = savedFile.name)
+                        return
+                    }
+                }
+                updateStatus("Could not read captured photo; enter details manually")
+                showEntryDialog(
+                    prefill = Entry(
+                        id = UUID.randomUUID().toString(),
+                        title = "Captured Bill",
+                        amount = 0.0,
+                        category = "Bills",
+                        kind = "expense",
+                        date = System.currentTimeMillis(),
+                        paymentMethod = "Camera OCR"
+                    )
+                )
+            }
         }
     }
 
@@ -178,6 +212,54 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showScanDocOptionsDialog() {
+        val options = arrayOf("Take Photo with Camera", "Choose Image from Gallery")
+        activeDialog?.dismiss()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle("Scan Doc (OCR)")
+            .setItems(options) { _, which ->
+                if (which == 0) {
+                    launchCameraCapture()
+                } else {
+                    launchReceiptPicker()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun launchCameraCapture() {
+        val scanDir = File(cacheDir, "receipt_scans").apply { mkdirs() }
+        val photoFile = File(scanDir, "receipt_${System.currentTimeMillis()}.jpg")
+        pendingCameraFile = photoFile
+
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            putExtra(MediaStore.EXTRA_OUTPUT, Uri.fromFile(photoFile))
+        }
+
+        try {
+            startActivityForResult(intent, REQ_CAPTURE_RECEIPT)
+        } catch (_: Exception) {
+            updateStatus("No camera app found; opening gallery instead")
+            launchReceiptPicker()
+        }
+    }
+
+    private fun saveBitmapToCache(bitmap: Bitmap): File? {
+        return try {
+            val scanDir = File(cacheDir, "receipt_scans").apply { mkdirs() }
+            val file = File(scanDir, "receipt_thumb_${System.currentTimeMillis()}.jpg")
+            FileOutputStream(file).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                out.flush()
+            }
+            file
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun launchReceiptPicker() {
         val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
             type = "image/*"
@@ -186,25 +268,102 @@ class MainActivity : Activity() {
         startActivityForResult(Intent.createChooser(intent, "Select Bill or Receipt"), REQ_PICK_RECEIPT)
     }
 
-    private fun runOcrOnReceiptUri(uri: Uri) {
+    private fun exportEntriesToCsv() {
+        if (entries.isEmpty()) {
+            updateStatus("No entries to export")
+            return
+        }
+
+        updateStatus("Exporting CSV...")
+        worker.execute {
+            try {
+                val baseDir = getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: cacheDir
+                val outDir = File(baseDir, "SpendWiseAI").apply { mkdirs() }
+                val csvFile = File(outDir, "spendwise_entries.csv")
+
+                val header = listOf(
+                    "id",
+                    "date",
+                    "title",
+                    "kind",
+                    "category",
+                    "amount",
+                    "currency",
+                    "payment_method",
+                    "receipt_number",
+                    "subtotal",
+                    "tax_amount",
+                    "description"
+                ).joinToString(",")
+
+                val rows = entries.map { e ->
+                    val formattedDate = if (e.date > 0L) csvTimestampFormatter.format(Date(e.date)) else ""
+                    listOf(
+                        e.id,
+                        formattedDate,
+                        e.title,
+                        e.kind,
+                        e.category,
+                        e.amount.toString(),
+                        e.currency,
+                        e.paymentMethod,
+                        e.receiptNumber,
+                        e.subtotal?.toString().orEmpty(),
+                        e.taxAmount?.toString().orEmpty(),
+                        e.description
+                    ).joinToString(",") { cell -> escapeCsvCell(cell) }
+                }
+
+                val csvContent = (listOf(header) + rows).joinToString("\n")
+                csvFile.writeText(csvContent, Charsets.UTF_8)
+
+                runOnUiThread {
+                    updateStatus("Exported ${entries.size} rows to ${csvFile.name}")
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/csv"
+                        putExtra(Intent.EXTRA_SUBJECT, "SpendWise AI Entries CSV")
+                        putExtra(Intent.EXTRA_TEXT, "Exported ${entries.size} SpendWise AI entries (${csvFile.absolutePath})")
+                        putExtra(Intent.EXTRA_STREAM, Uri.fromFile(csvFile))
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    try {
+                        startActivity(Intent.createChooser(shareIntent, "Export / Share CSV"))
+                    } catch (_: Exception) {
+                        updateStatus("Saved CSV at ${csvFile.absolutePath}")
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    updateStatus("CSV export failed: ${e.message ?: "error"}")
+                }
+            }
+        }
+    }
+
+    private fun escapeCsvCell(value: String): String {
+        val sanitized = value.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+        val needsQuotes = sanitized.contains(',') || sanitized.contains('"')
+        val escaped = sanitized.replace("\"", "\"\"")
+        return if (needsQuotes) "\"$escaped\"" else escaped
+    }
+
+    private fun runOcrOnReceiptUri(uri: Uri, sourceLabel: String) {
         updateStatus("Scanning receipt image...")
         worker.execute {
             try {
-                // Uses ML Kit TextRecognition via reflection if included in Gradle;
-                // falls back gracefully to manual entry pre-filled with image URI.
                 val extractedText = recognizeTextWithMlKitIfAvailable(uri)
-                val parsed = parseReceiptText(extractedText, uri.toString())
+                val parsed = parseReceiptText(extractedText, sourceLabel)
                 runOnUiThread {
                     if (extractedText.isNotBlank()) {
-                        updateStatus("OCR extracted total ${currencyFormatter.format(parsed.amount)}")
+                        updateStatus("OCR extracted ${currencyFormatter.format(parsed.amount)}")
                     } else {
-                        updateStatus("Image attached · Enter amount or paste bill text")
+                        updateStatus("Image ready · Confirm amount or enter details")
                     }
                     showEntryDialog(prefill = parsed)
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    updateStatus("OCR note: ${e.message ?: "enter details manually"}")
+                    updateStatus("OCR fallback: ${e.message ?: "enter details manually"}")
                     showEntryDialog(
                         prefill = Entry(
                             id = UUID.randomUUID().toString(),
@@ -213,8 +372,8 @@ class MainActivity : Activity() {
                             category = "Bills",
                             kind = "expense",
                             date = System.currentTimeMillis(),
-                            paymentMethod = "UPI",
-                            description = "Source: $uri"
+                            paymentMethod = "Camera OCR",
+                            description = "Source: $sourceLabel"
                         )
                     )
                 }
@@ -262,7 +421,10 @@ class MainActivity : Activity() {
                 !line.contains("gst", ignoreCase = true)
         } ?: "Scanned Receipt"
 
-        val numberRegex = Regex("""(?:₹|INR|Rs\.?|Total|Grand Total|Amount)?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})|[0-9]+(?:\.[0-9]{1,2})?)""", RegexOption.IGNORE_CASE)
+        val numberRegex = Regex(
+            """(?:₹|INR|Rs\.?|Total|Grand Total|Amount)?\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})|[0-9]+(?:\.[0-9]{1,2})?)""",
+            RegexOption.IGNORE_CASE
+        )
         val candidates = mutableListOf<Double>()
 
         lines.reversed().forEach { line ->
@@ -310,7 +472,7 @@ class MainActivity : Activity() {
             category = guessedCategory,
             kind = "expense",
             date = System.currentTimeMillis(),
-            paymentMethod = if (rawText.contains("upi", ignoreCase = true)) "UPI" else "Receipt OCR",
+            paymentMethod = if (rawText.contains("upi", ignoreCase = true)) "UPI" else "Camera OCR",
             description = rawText.take(300),
             receiptFingerprint = fingerprint
         )
@@ -507,37 +669,54 @@ class MainActivity : Activity() {
 
         val actionBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 18, 0, 12)
+            setPadding(0, 18, 0, 8)
         }
 
-        val scanBtn = pillButton("Scan Doc (OCR)", outlined = false) { launchReceiptPicker() }.apply {
+        val scanBtn = pillButton("Scan Doc (OCR)", outlined = false) { showScanDocOptionsDialog() }.apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = 12
+                rightMargin = 10
             }
         }
 
+        val exportBtn = pillButton("Export CSV", outlined = true) { exportEntriesToCsv() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val secondaryBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 10, 0, 10)
+        }
+
         val screenToggleBtn = pillButton(
-            if (activeScreen == "Overview") "View Analytics" else "View Overview",
+            if (activeScreen == "Overview") "Open Analytics & Usage" else "Back to Overview",
             outlined = true
         ) {
             activeScreen = if (activeScreen == "Overview") "Analytics" else "Overview"
             render()
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
 
         actionBar.addView(scanBtn)
-        actionBar.addView(screenToggleBtn)
+        actionBar.addView(exportBtn)
+        secondaryBar.addView(screenToggleBtn)
 
         status = TextView(this).apply {
             text = "Ready · Tap any transaction to delete"
             textSize = 12f
             setTextColor(muted)
-            setPadding(0, 4, 0, 18)
+            setPadding(0, 4, 0, 16)
         }
 
         root.addView(headerRow)
         root.addView(actionBar)
+        root.addView(secondaryBar)
         root.addView(status)
 
         if (activeScreen == "Analytics") {
@@ -672,7 +851,7 @@ class MainActivity : Activity() {
                     setTextColor(ink)
                 })
                 addView(TextView(this@MainActivity).apply {
-                    text = "Tap + Add to enter a transaction or Scan Doc (OCR) to read a receipt."
+                    text = "Tap + Add to enter a transaction or Scan Doc (OCR) to snap or pick a bill."
                     textSize = 13f
                     setTextColor(muted)
                     setPadding(0, 6, 0, 0)
@@ -733,7 +912,7 @@ class MainActivity : Activity() {
     private fun buildAnalyticsSection(): LinearLayout {
         val expenses = entries.filter { it.kind.equals("expense", ignoreCase = true) }
         val totalExpense = expenses.sumOf { it.amount }
-        val ocrCount = entries.count { it.receiptFingerprint.isNotBlank() || it.paymentMethod.equals("Receipt OCR", true) }
+        val ocrCount = entries.count { it.receiptFingerprint.isNotBlank() || it.paymentMethod.contains("OCR", true) }
         val avgExpense = if (expenses.isNotEmpty()) totalExpense / expenses.size else 0.0
 
         val byCategory = categories.map { cat ->
