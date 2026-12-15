@@ -10,14 +10,46 @@ import android.graphics.Typeface
 import android.view.ViewGroup
 import android.widget.*
 import android.text.InputType
+import android.net.Uri
+import androidx.activity.result.contract.ActivityResultContracts
+import java.util.Locale
 
 class MainActivity : Activity() {
 
     private val green = Color.rgb(16, 105, 72)
     private val currency = "₹"
+
     private val expenses = mutableListOf<Pair<String, Double>>()
+
     private lateinit var totalText: TextView
     private lateinit var historyText: TextView
+
+    // Modern Android file picker
+    private val filePickerLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri: Uri? ->
+
+            if (uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+
+                    handleSelectedFile(uri)
+
+                } catch (e: Exception) {
+                    Toast.makeText(
+                        this,
+                        "File selected, but permission could not be saved",
+                        Toast.LENGTH_SHORT
+                    ).show()
+
+                    handleSelectedFile(uri)
+                }
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -34,6 +66,7 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(green)
         }
+
         root.addView(title)
 
         root.addView(TextView(this).apply {
@@ -50,20 +83,32 @@ class MainActivity : Activity() {
             setBackgroundColor(green)
         }
 
-        root.addView(totalText, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 180
-        ).apply { topMargin = 25 })
+        root.addView(
+            totalText,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                180
+            ).apply {
+                topMargin = 25
+            }
+        )
 
         val scan = Button(this).apply {
             text = "Upload Bill"
-            setOnClickListener { openFilePicker() }
+            setOnClickListener {
+                openFilePicker()
+            }
         }
+
         root.addView(scan, buttonParams())
 
         val add = Button(this).apply {
             text = "Add Expense"
-            setOnClickListener { addExpense() }
+            setOnClickListener {
+                addExpense()
+            }
         }
+
         root.addView(add, buttonParams())
 
         historyText = TextView(this).apply {
@@ -71,6 +116,7 @@ class MainActivity : Activity() {
             textSize = 17f
             setTextColor(Color.DKGRAY)
         }
+
         root.addView(historyText)
 
         setContentView(root)
@@ -80,23 +126,44 @@ class MainActivity : Activity() {
         LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = 14 }
+        ).apply {
+            topMargin = 14
+        }
 
+    // Open modern Android document picker
     private fun openFilePicker() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            type = "*/*"
-            addCategory(Intent.CATEGORY_OPENABLE)
-            putExtra(
-                Intent.EXTRA_MIME_TYPES,
+        try {
+            filePickerLauncher.launch(
                 arrayOf(
                     "image/jpeg",
                     "image/png",
                     "image/heic",
+                    "image/webp",
                     "application/pdf"
                 )
             )
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                "Unable to open file picker",
+                Toast.LENGTH_SHORT
+            ).show()
         }
-        startActivityForResult(intent, 100)
+    }
+
+    // Handle selected receipt or bill
+    private fun handleSelectedFile(uri: Uri) {
+
+        val fileName = uri.lastPathSegment
+            ?: "Selected document"
+
+        AlertDialog.Builder(this)
+            .setTitle("Bill Selected")
+            .setMessage(
+                "Your file has been selected successfully.\n\n$fileName"
+            )
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     private fun addExpense() {
@@ -110,11 +177,17 @@ class MainActivity : Activity() {
             .setTitle("Add Expense")
             .setView(input)
             .setPositiveButton("Save") { _, _ ->
+
                 val amount = input.text.toString().toDoubleOrNull()
 
                 if (amount != null && amount > 0) {
-                    expenses.add(Pair("Manual expense", amount))
+
+                    expenses.add(
+                        Pair("Manual expense", amount)
+                    )
+
                     refreshExpenses()
+
                 } else {
                     Toast.makeText(
                         this,
@@ -128,13 +201,19 @@ class MainActivity : Activity() {
     }
 
     private fun refreshExpenses() {
+
         val total = expenses.sumOf { it.second }
-        totalText.text = "MONTHLY SPENDING\n$currency${"%.2f".format(total)}"
+
+        totalText.text =
+            "MONTHLY SPENDING\n$currency${"%.2f".format(Locale.getDefault(), total)}"
 
         historyText.text = buildString {
             append("\nRecent Expenses\n\n")
+
             expenses.asReversed().forEach {
-                append("${it.first}  $currency${"%.2f".format(it.second)}\n")
+                append(
+                    "${it.first}  $currency${"%.2f".format(Locale.getDefault(), it.second)}\n"
+                )
             }
         }
     }
