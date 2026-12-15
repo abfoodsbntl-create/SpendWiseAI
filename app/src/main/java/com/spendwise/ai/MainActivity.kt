@@ -375,8 +375,17 @@ class MainActivity : Activity() {
         }
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
         val email = EditText(this).apply { hint = "Email"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS; setSingleLine(true) }
-        val password = EditText(this).apply { hint = "Password"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; setSingleLine(true) }
-        form.addView(email); form.addView(password)
+       val password = EditText(this).apply {
+    hint = "Password"
+    inputType = InputType.TYPE_CLASS_TEXT or
+        InputType.TYPE_TEXT_VARIATION_PASSWORD
+    transformationMethod =
+        android.text.method.PasswordTransformationMethod.getInstance()
+    setSingleLine(true)
+}
+
+form.addView(email)
+form.addView(password)
         AlertDialog.Builder(this).setTitle("Sign in to SpendWise").setMessage("Use your Supabase account. Your data stays available locally offline.").setView(form)
             .setPositiveButton("Sign in", null).setNeutralButton("Create account", null).setNegativeButton("Cancel", null).create().also { dialog ->
                 dialog.setOnShowListener {
