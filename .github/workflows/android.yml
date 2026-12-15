@@ -14,7 +14,11 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
+    # Pass GitHub Secrets into the Gradle build.
     env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
       SUPABASE_AUTH_REDIRECT_HOST: ${{ vars.SUPABASE_AUTH_REDIRECT_HOST }}
 
     steps:
@@ -36,12 +40,29 @@ jobs:
         run: yes | sdkmanager --licenses
 
       - name: Install Android SDK packages
-        run: sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+        run: |
+          sdkmanager "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
+
+      - name: Verify Supabase configuration
+        run: |
+          test -n "$SUPABASE_URL" || {
+            echo "SUPABASE_URL secret is missing"
+            exit 1
+          }
+
+          test -n "$SUPABASE_PUBLISHABLE_KEY" || {
+            echo "SUPABASE_PUBLISHABLE_KEY secret is missing"
+            exit 1
+          }
+
+          echo "Supabase configuration is available."
 
       - name: Clean build
         run: ./gradlew clean
@@ -61,21 +82,33 @@ jobs:
               (path for path in candidates if "merged_manifest" in path.parts and "debug" in path.parts),
               None,
           )
+
           if manifest is None:
               raise SystemExit("Merged debug AndroidManifest.xml was not produced")
 
           android = "{http://schemas.android.com/apk/res/android}"
           root = ET.parse(manifest).getroot()
-          expected_host = os.environ.get("SUPABASE_AUTH_REDIRECT_HOST", "").strip() or "auth.invalid"
+
+          expected_host = os.environ.get(
+              "SUPABASE_AUTH_REDIRECT_HOST", ""
+          ).strip() or "auth.invalid"
+
           callbacks = [
               item
               for item in root.iter("data")
               if item.get(android + "scheme") == "https"
               and item.get(android + "path") == "/auth/callback"
           ]
-          if not any(item.get(android + "host") == expected_host for item in callbacks):
-              raise SystemExit(f"Callback host was not expanded to the configured value in {manifest}")
-          print(f"Verified auth callback host {expected_host!r} in {manifest}")
+
+          if not any(
+              item.get(android + "host") == expected_host
+              for item in callbacks
+          ):
+              raise SystemExit(
+                  f"Callback host was not expanded to {expected_host!r}"
+              )
+
+          print(f"Verified callback host: {expected_host}")
           PY
 
       - name: Run unit tests
@@ -88,7 +121,9 @@ jobs:
         run: |
           apk=app/build/outputs/apk/debug/app-debug.apk
           test -s "$apk"
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | grep -F "package: name='com.spendwise.ai.debug'"
+
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" \
+            | grep -F "package: name='com.spendwise.ai.debug'"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
