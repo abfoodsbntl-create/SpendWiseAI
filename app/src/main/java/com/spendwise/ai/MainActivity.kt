@@ -1240,15 +1240,16 @@ class MainActivity : Activity() {
             }
 
             val searchInput = EditText(this@MainActivity).apply {
-                hint = "Search title, receipt #, notes..."
-                textSize = 13f
-                singleLine = true
-                setTextColor(ink)
-                setText(searchQuery)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    rightMargin = 8
-                }
+            hint = "Search title, receipt #, notes..."
+            textSize = 13f
+            maxLines = 1
+            inputType = InputType.TYPE_CLASS_TEXT
+            setTextColor(ink)
+            setText(searchQuery)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rightMargin = 8
             }
+        }
 
             val applySearchBtn = pillButton("Find", outlined = false) {
                 searchQuery = searchInput.text.toString()
