@@ -5,18 +5,13 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Red Rounded Square Base -->
+    <!-- Full Red Background -->
     <path
         android:fillColor="#FF385C"
-        android:pathData="M24,8 L84,8 A16,16 0 0,1 100,24 L100,84 A16,16 0 0,1 84,100 L24,100 A16,16 0 0,1 8,84 L8,24 A16,16 0 0,1 24,8 Z" />
+        android:pathData="M0,0 L108,0 L108,108 L0,108 Z" />
 
-    <!-- Crisp White Wallet / Coin Ring Mark -->
+    <!-- Bold White Rupee (₹) Symbol -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M54,28 A26,26 0 1,0 80,54 A26,26 0 0,0 54,28 Z M54,36 A18,18 0 1,1 36,54 A18,18 0 0,1 54,36 Z" />
-
-    <!-- Inner Spend Dot Accent (drawn as path arc for VectorDrawable) -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M54,47 A7,7 0 1,0 61,54 A7,7 0 0,0 54,47 Z" />
+        android:pathData="M31,26 L77,26 L77,33 L62,33 A16,16 0 0,1 65,42 L77,42 L77,49 L64,49 A17,17 0 0,1 46,62 L68,84 L57,84 L34,60 L34,54 L45,54 A10,10 0 0,0 55,49 L31,49 L31,42 L54,42 A9,9 0 0,0 45,33 L31,33 Z" />
 </vector>
