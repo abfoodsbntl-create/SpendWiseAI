@@ -66,6 +66,7 @@ class MainActivity : Activity() {
         private const val REQ_CAPTURE_RECEIPT = 1005
         private const val REQ_VOICE_ENTRY = 1006
         private const val REQ_RECORD_AUDIO_PERMISSION = 2001
+        private const val REQ_CAMERA_PERMISSION = 2002
     }
 
     private val prefs by lazy { getSharedPreferences("spendwise", MODE_PRIVATE) }
@@ -139,12 +140,22 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_RECORD_AUDIO_PERMISSION) {
-            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                launchVoiceEntry()
-            } else {
-                updateStatus("Mic permission denied · Opening Quick AI Add")
-                showQuickAiEntryDialog()
+        when (requestCode) {
+            REQ_CAMERA_PERMISSION -> {
+                if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                    launchCameraCapture()
+                } else {
+                    updateStatus("Camera permission denied · Opening gallery instead")
+                    launchReceiptPicker()
+                }
+            }
+            REQ_RECORD_AUDIO_PERMISSION -> {
+                if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                    launchVoiceEntry()
+                } else {
+                    updateStatus("Mic permission denied · Opening Quick AI Add")
+                    showQuickAiEntryDialog()
+                }
             }
         }
     }
@@ -326,7 +337,7 @@ class MainActivity : Activity() {
             .setTitle("Log Transaction")
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> launchCameraCapture()
+                    0 -> ensureCameraPermissionAndLaunch()
                     1 -> launchReceiptPicker()
                     2 -> ensureMicPermissionAndStartVoice()
                     3 -> showQuickAiEntryDialog()
@@ -335,6 +346,21 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun ensureCameraPermissionAndLaunch() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val granted = checkSelfPermission(android.Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                requestPermissions(
+                    arrayOf(android.Manifest.permission.CAMERA),
+                    REQ_CAMERA_PERMISSION
+                )
+                return
+            }
+        }
+        launchCameraCapture()
     }
 
     private fun ensureMicPermissionAndStartVoice() {
@@ -460,7 +486,7 @@ class MainActivity : Activity() {
             .setTitle("Scan Receipt (OCR)")
             .setItems(options) { _, which ->
                 if (which == 0) {
-                    launchCameraCapture()
+                    ensureCameraPermissionAndLaunch()
                 } else {
                     launchReceiptPicker()
                 }
@@ -471,7 +497,6 @@ class MainActivity : Activity() {
 
     private fun launchCameraCapture() {
         try {
-            // Matches <cache-path name="receipt_scans" path="receipt_scans/" />
             val scanDir = File(cacheDir, "receipt_scans").apply { mkdirs() }
             val photoFile = File(scanDir, "receipt_${System.currentTimeMillis()}.jpg")
             pendingCameraFile = photoFile
