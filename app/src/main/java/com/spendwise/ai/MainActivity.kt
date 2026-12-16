@@ -13,12 +13,12 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.speech.RecognizerIntent
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
-import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -64,20 +64,25 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_PICK_RECEIPT = 1004
         private const val REQ_CAPTURE_RECEIPT = 1005
+        private const val REQ_VOICE_ENTRY = 1006
+        private const val REQ_RECORD_AUDIO_PERMISSION = 2001
     }
 
     private val prefs by lazy { getSharedPreferences("spendwise", MODE_PRIVATE) }
     private val worker = Executors.newSingleThreadExecutor()
     private val categories = listOf("Food", "Transport", "Shopping", "Bills", "Health", "Entertainment", "Other")
 
-    private val green = Color.rgb(19, 105, 78)
-    private val softGreen = Color.rgb(225, 242, 235)
-    private val ink = Color.rgb(28, 43, 39)
-    private val muted = Color.rgb(111, 126, 120)
-    private val page = Color.rgb(245, 248, 246)
+    // Airbnb Belo / Rausch Color Tokens
+    private val rausch = Color.rgb(255, 56, 92)        // #FF385C Signature coral CTA
+    private val rauschSoft = Color.rgb(255, 240, 243)  // #FFF0F3 Subtle coral highlight
+    private val ink = Color.rgb(34, 34, 34)            // #222222 Hof charcoal
+    private val muted = Color.rgb(113, 113, 113)       // #717171 Foggy grey
+    private val page = Color.WHITE                     // #FFFFFF Pure white canvas
+    private val surface = Color.rgb(247, 247, 247)     // #F7F7F7 Soft pill surface
     private val cardBg = Color.WHITE
-    private val danger = Color.rgb(176, 42, 42)
-    private val borderColor = Color.rgb(222, 230, 226)
+    private val incomeGreen = Color.rgb(0, 138, 5)     // #008A05 Arches green
+    private val danger = Color.rgb(193, 53, 21)        // #C13515 Alert red
+    private val borderColor = Color.rgb(235, 235, 235) // #EBEBEB Deco hairline
 
     private val indiaLocale: Locale = Locale.Builder()
         .setLanguage("en")
@@ -92,7 +97,7 @@ class MainActivity : Activity() {
 
     private val entries = mutableListOf<Entry>()
     private var budget = 25000.0
-    private var activeScreen = "Overview"
+    private var activeTab = "Explore" // "Explore" | "Insights" | "Coach"
     private var selectedCategory = "All"
     private var selectedKind = "All"
     private var selectedPayment = "All"
@@ -128,6 +133,22 @@ class MainActivity : Activity() {
         handleOAuthCallback(intent)
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_RECORD_AUDIO_PERMISSION) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                launchVoiceEntry()
+            } else {
+                updateStatus("Mic permission denied · Opening Quick AI Add")
+                showQuickAiEntryDialog()
+            }
+        }
+    }
+
     @Deprecated("Deprecated in Activity")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -142,10 +163,13 @@ class MainActivity : Activity() {
                 val capturedUri = pendingCameraUri
                 val capturedFile = pendingCameraFile
                 if (capturedUri != null) {
-                    revokeUriPermission(
-                        capturedUri,
-                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
+                    try {
+                        revokeUriPermission(
+                            capturedUri,
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    } catch (_: Exception) {
+                    }
                 }
                 pendingCameraUri = null
 
@@ -185,6 +209,17 @@ class MainActivity : Activity() {
                     )
                 )
             }
+            REQ_VOICE_ENTRY -> {
+                val matches = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                val spokenText = matches?.firstOrNull()?.trim().orEmpty()
+                if (spokenText.isBlank()) {
+                    updateStatus("Didn't catch that · Try again or type entry")
+                    return
+                }
+                updateStatus("Heard: \"$spokenText\"")
+                val draft = parseNaturalLanguageEntry(spokenText)
+                showEntryDialog(prefill = draft)
+            }
         }
     }
 
@@ -197,9 +232,9 @@ class MainActivity : Activity() {
 
     private fun applySafeInsets(
         view: View,
-        extraTopPx: Int = 24,
-        extraHorizontalPx: Int = 32,
-        extraBottomPx: Int = 56
+        extraTopPx: Int = 20,
+        extraHorizontalPx: Int = 28,
+        extraBottomPx: Int = 24
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             view.setOnApplyWindowInsetsListener { v, insets ->
@@ -275,54 +310,62 @@ class MainActivity : Activity() {
                 )
             }
         } catch (_: Exception) {
-            // Keep UI usable if local cache is malformed
         }
     }
 
-    private fun showAiCoachDialog() {
-        val expenses = entries.filter { it.kind.equals("expense", ignoreCase = true) }
-        val totalSpent = expenses.sumOf { it.amount }
-        val remaining = budget - totalSpent
-        val avgExpense = if (expenses.isNotEmpty()) totalSpent / expenses.size else 0.0
-
-        val topCategory = categories
-            .map { cat -> cat to expenses.filter { it.category.equals(cat, true) }.sumOf { it.amount } }
-            .maxByOrNull { it.second }
-
-        val cal = Calendar.getInstance()
-        val dayOfMonth = cal.get(Calendar.DAY_OF_MONTH)
-        val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-        val daysRemaining = max(1, daysInMonth - dayOfMonth + 1)
-        val safeDailySpend = if (remaining > 0.0) remaining / daysRemaining else 0.0
-
-        val adviceText = buildString {
-            appendLine("Budget Health:")
-            if (remaining >= 0.0) {
-                appendLine("• Remaining: ${currencyFormatter.format(remaining)} across $daysRemaining days left this month.")
-                appendLine("• Safe daily pace: ~${currencyFormatter.format(safeDailySpend)}/day.")
-            } else {
-                appendLine("• Over budget by ${currencyFormatter.format(abs(remaining))}.")
-                appendLine("• Pause discretionary spend and prioritize essentials.")
-            }
-            appendLine()
-            appendLine("Spend Patterns:")
-            if (topCategory != null && topCategory.second > 0.0) {
-                appendLine("• Top category: ${topCategory.first} (${currencyFormatter.format(topCategory.second)}).")
-            } else {
-                appendLine("• No category spend logged yet.")
-            }
-            appendLine("• Average expense: ${currencyFormatter.format(avgExpense)}.")
-            appendLine()
-            append("Tap 'Quick AI Add' below to log an entry from a single sentence.")
-        }
-
+    // --- Unified Airbnb Action Sheet (+ Add / Scan / Voice / AI) ---
+    private fun showAddActionSheet() {
+        val options = arrayOf(
+            "Scan Receipt (Camera OCR)",
+            "Upload Bill from Gallery",
+            "Speak Expense (Voice AI)",
+            "Type Quick Sentence (AI)",
+            "Add Entry Manually"
+        )
         activeDialog?.dismiss()
         activeDialog = AlertDialog.Builder(this)
-            .setTitle("SpendWise AI Assistant")
-            .setMessage(adviceText)
-            .setPositiveButton("Quick AI Add") { _, _ -> showQuickAiEntryDialog() }
-            .setNeutralButton("Close", null)
+            .setTitle("Log Transaction")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> launchCameraCapture()
+                    1 -> launchReceiptPicker()
+                    2 -> ensureMicPermissionAndStartVoice()
+                    3 -> showQuickAiEntryDialog()
+                    4 -> showEntryDialog()
+                }
+            }
+            .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun ensureMicPermissionAndStartVoice() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val granted = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                requestPermissions(
+                    arrayOf(android.Manifest.permission.RECORD_AUDIO),
+                    REQ_RECORD_AUDIO_PERMISSION
+                )
+                return
+            }
+        }
+        launchVoiceEntry()
+    }
+
+    private fun launchVoiceEntry() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak expense or income, e.g. 'Paid 250 via UPI for tiffin'")
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_VOICE_ENTRY)
+        } catch (_: Exception) {
+            updateStatus("Voice service unavailable · Opening Quick AI Add")
+            showQuickAiEntryDialog()
+        }
     }
 
     private fun showQuickAiEntryDialog() {
@@ -415,7 +458,7 @@ class MainActivity : Activity() {
         val options = arrayOf("Take Photo with Camera", "Choose Image from Gallery")
         activeDialog?.dismiss()
         activeDialog = AlertDialog.Builder(this)
-            .setTitle("Scan Doc (OCR)")
+            .setTitle("Scan Receipt (OCR)")
             .setItems(options) { _, which ->
                 if (which == 0) {
                     launchCameraCapture()
@@ -428,38 +471,44 @@ class MainActivity : Activity() {
     }
 
     private fun launchCameraCapture() {
-        val scanDir = File(cacheDir, "receipt_scans").apply { mkdirs() }
-        val photoFile = File(scanDir, "receipt_${System.currentTimeMillis()}.jpg")
-        pendingCameraFile = photoFile
-
-        val authority = "${applicationContext.packageName}.capturefiles"
-        val photoUri = FileProvider.getUriForFile(this, authority, photoFile)
-        pendingCameraUri = photoUri
-
-        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
-            putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
-            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-
-        val resolvedActivities = packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
-        for (resolved in resolvedActivities) {
-            val pkg = resolved.activityInfo.packageName
-            grantUriPermission(
-                pkg,
-                photoUri,
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-        }
-
         try {
+            val scanDir = File(cacheDir, "receipt_scans").apply { mkdirs() }
+            val photoFile = File(scanDir, "receipt_${System.currentTimeMillis()}.jpg")
+            pendingCameraFile = photoFile
+
+            val authority = "${applicationContext.packageName}.capturefiles"
+            val photoUri = FileProvider.getUriForFile(this, authority, photoFile)
+            pendingCameraUri = photoUri
+
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+
+            val resolvedActivities = packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            for (resolved in resolvedActivities) {
+                val pkg = resolved.activityInfo.packageName
+                grantUriPermission(
+                    pkg,
+                    photoUri,
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+
+            @Suppress("DEPRECATION")
             startActivityForResult(intent, REQ_CAPTURE_RECEIPT)
         } catch (_: Exception) {
-            revokeUriPermission(
-                photoUri,
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
+            pendingCameraUri?.let { uri ->
+                try {
+                    revokeUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {
+                }
+            }
             pendingCameraUri = null
-            updateStatus("No camera app found; opening gallery instead")
+            updateStatus("Camera unavailable; opening gallery instead")
             launchReceiptPicker()
         }
     }
@@ -483,6 +532,7 @@ class MainActivity : Activity() {
             type = "image/*"
             addCategory(Intent.CATEGORY_OPENABLE)
         }
+        @Suppress("DEPRECATION")
         startActivityForResult(Intent.createChooser(intent, "Select Bill or Receipt"), REQ_PICK_RECEIPT)
     }
 
@@ -767,7 +817,7 @@ class MainActivity : Activity() {
 
         activeDialog?.dismiss()
         activeDialog = AlertDialog.Builder(this)
-            .setTitle("Transaction Options")
+            .setTitle("Transaction Details")
             .setMessage(details)
             .setPositiveButton("Edit") { _, _ ->
                 showEntryDialog(prefill = entry, editingEntryId = entry.id)
@@ -775,7 +825,7 @@ class MainActivity : Activity() {
             .setNegativeButton("Delete") { _, _ ->
                 confirmDeleteEntry(entry)
             }
-            .setNeutralButton("Cancel", null)
+            .setNeutralButton("Close", null)
             .show()
     }
 
@@ -786,7 +836,7 @@ class MainActivity : Activity() {
         }
 
         val titleInput = EditText(this).apply {
-            hint = "Title (e.g., Lunch, Fuel, Electricity Bill)"
+            hint = "Merchant or title (e.g., Udupi Tiffin, Fuel)"
             setText(prefill?.title.orEmpty())
         }
 
@@ -830,7 +880,7 @@ class MainActivity : Activity() {
 
         val dialogTitle = when {
             editingEntryId != null -> "Edit Entry"
-            prefill != null -> "Review Entry"
+            prefill != null -> "Confirm Entry"
             else -> "New Entry"
         }
 
@@ -925,6 +975,79 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun showSearchAndFilterSheet() {
+        val kindOptions = listOf("All", "Expense", "Income")
+        val paymentOptions = listOf("All", "UPI", "Cash", "Card", "Camera OCR")
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 28, 48, 12)
+        }
+
+        val searchInput = EditText(this).apply {
+            hint = "Merchant, receipt #, or notes"
+            maxLines = 1
+            inputType = InputType.TYPE_CLASS_TEXT
+            setText(searchQuery)
+        }
+
+        val kindSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, kindOptions)
+            setSelection(kindOptions.indexOf(selectedKind).coerceAtLeast(0))
+        }
+
+        val paymentSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, paymentOptions)
+            setSelection(paymentOptions.indexOf(selectedPayment).coerceAtLeast(0))
+        }
+
+        container.addView(TextView(this).apply {
+            text = "Keyword"
+            textSize = 12f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(ink)
+        })
+        container.addView(searchInput)
+
+        container.addView(TextView(this).apply {
+            text = "Transaction Type"
+            textSize = 12f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(ink)
+            setPadding(0, 18, 0, 4)
+        })
+        container.addView(kindSpinner)
+
+        container.addView(TextView(this).apply {
+            text = "Payment Method"
+            textSize = 12f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(ink)
+            setPadding(0, 18, 0, 4)
+        })
+        container.addView(paymentSpinner)
+
+        activeDialog?.dismiss()
+        activeDialog = AlertDialog.Builder(this)
+            .setTitle("Filters")
+            .setView(container)
+            .setPositiveButton("Show results") { _, _ ->
+                searchQuery = searchInput.text.toString()
+                selectedKind = kindSpinner.selectedItem.toString()
+                selectedPayment = paymentSpinner.selectedItem.toString()
+                render()
+            }
+            .setNeutralButton("Clear all") { _, _ ->
+                searchQuery = ""
+                selectedCategory = "All"
+                selectedKind = "All"
+                selectedPayment = "All"
+                render()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun showEditBudgetDialog() {
         val currentText = if (budget % 1.0 == 0.0) budget.toLong().toString() else budget.toString()
         val input = EditText(this).apply {
@@ -980,159 +1103,244 @@ class MainActivity : Activity() {
             .show()
     }
 
+    // --- Airbnb Flow Layout ---
     private fun render() {
-        val scroll = ScrollView(this).apply {
+        val shell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setBackgroundColor(page)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
+        applySafeInsets(shell)
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(32, 64, 32, 56)
-        }
-        applySafeInsets(root)
+        // Sticky Top Airbnb Search Pill + Category Strip
+        shell.addView(buildAirbnbTopHeader())
 
-        val headerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        titleCol.addView(TextView(this).apply {
-            text = "SpendWise AI"
-            textSize = 23f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(ink)
-        })
-
-        titleCol.addView(TextView(this).apply {
-            text = "${entries.size} entries · Budget ${currencyFormatter.format(budget)}"
-            textSize = 12f
-            setTextColor(muted)
-            setPadding(0, 2, 0, 0)
-        })
-
-        val budgetBtn = pillButton("Budget", outlined = true) { showEditBudgetDialog() }.apply {
+        // Scrollable Main Feed
+        val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = 10 }
-        }
-
-        val addBtn = pillButton("+ Add", outlined = false) { showEntryDialog() }
-
-        headerRow.addView(titleCol)
-        headerRow.addView(budgetBtn)
-        headerRow.addView(addBtn)
-
-        val actionBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 18, 0, 8)
-        }
-
-        val scanBtn = pillButton("Scan Doc (OCR)", outlined = false) { showScanDocOptionsDialog() }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = 10
-            }
-        }
-
-        val aiQuickBtn = pillButton("Quick AI Add", outlined = true) { showQuickAiEntryDialog() }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
             )
         }
 
-        val secondaryBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 8, 0, 10)
+        val feed = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 14, 0, 28)
         }
-
-        val aiCoachBtn = pillButton("AI Coach", outlined = false) { showAiCoachDialog() }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = 10
-            }
-        }
-
-        val screenToggleBtn = pillButton(
-            if (activeScreen == "Overview") "Analytics" else "Overview",
-            outlined = true
-        ) {
-            activeScreen = if (activeScreen == "Overview") "Analytics" else "Overview"
-            render()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = 10
-            }
-        }
-
-        val exportBtn = pillButton("CSV", outlined = true) { exportEntriesToCsv() }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        actionBar.addView(scanBtn)
-        actionBar.addView(aiQuickBtn)
-        secondaryBar.addView(aiCoachBtn)
-        secondaryBar.addView(screenToggleBtn)
-        secondaryBar.addView(exportBtn)
 
         status = TextView(this).apply {
-            text = "Ready · Tap any transaction to edit or delete"
+            text = "Ready · Tap + Add to scan, speak, or log"
             textSize = 12f
             setTextColor(muted)
-            setPadding(0, 4, 0, 16)
+            setPadding(4, 0, 4, 14)
+        }
+        feed.addView(status)
+
+        when (activeTab) {
+            "Insights" -> feed.addView(buildAnalyticsSection())
+            "Coach" -> feed.addView(buildCoachSection())
+            else -> {
+                feed.addView(buildBudgetHeroCard())
+                feed.addView(buildEntriesList())
+            }
         }
 
-        root.addView(headerRow)
-        root.addView(actionBar)
-        root.addView(secondaryBar)
-        root.addView(status)
+        scroll.addView(feed)
+        shell.addView(scroll)
 
-        if (activeScreen == "Analytics") {
-            root.addView(buildAnalyticsSection())
-        } else {
-            root.addView(buildBudgetCard())
-            root.addView(buildCategoryFilterBar())
-            root.addView(buildEntriesList())
-        }
+        // Airbnb-style Bottom Navigation Bar with Rausch Primary Action
+        shell.addView(buildAirbnbBottomNav())
 
-        scroll.addView(root)
-        setContentView(scroll)
+        setContentView(shell)
     }
 
-    private fun buildBudgetCard(): LinearLayout {
+    private fun buildAirbnbTopHeader(): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(page)
+
+            // Floating Search Pill + Quick Scan Action
+            val searchPill = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = GradientDrawable().apply {
+                    setColor(Color.WHITE)
+                    cornerRadius = 64f
+                    setStroke(2, borderColor)
+                }
+                elevation = 8f
+                setPadding(28, 14, 14, 14)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 14 }
+            }
+
+            val searchTextCol = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener { showSearchAndFilterSheet() }
+            }
+
+            searchTextCol.addView(TextView(this@MainActivity).apply {
+                text = if (searchQuery.isBlank()) "Where did your money go?" else "\"$searchQuery\""
+                textSize = 14f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(ink)
+            })
+
+            val activeFilterSummary = listOfNotNull(
+                selectedCategory.takeIf { it != "All" },
+                selectedKind.takeIf { it != "All" },
+                selectedPayment.takeIf { it != "All" }
+            ).joinToString(" · ").ifBlank { "Any category · Any payment · Tap to filter" }
+
+            searchTextCol.addView(TextView(this@MainActivity).apply {
+                text = activeFilterSummary
+                textSize = 12f
+                setTextColor(muted)
+                setPadding(0, 2, 0, 0)
+            })
+
+            val voiceIconBtn = Button(this@MainActivity).apply {
+                text = "Mic"
+                textSize = 12f
+                isAllCaps = false
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(ink)
+                background = GradientDrawable().apply {
+                    setColor(surface)
+                    cornerRadius = 48f
+                    setStroke(2, borderColor)
+                }
+                setPadding(22, 12, 22, 12)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = 8 }
+                setOnClickListener { ensureMicPermissionAndStartVoice() }
+            }
+
+            val scanPillBtn = Button(this@MainActivity).apply {
+                text = "Scan"
+                textSize = 12f
+                isAllCaps = false
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    setColor(rausch)
+                    cornerRadius = 48f
+                }
+                setPadding(26, 12, 26, 12)
+                setOnClickListener { showScanDocOptionsDialog() }
+            }
+
+            searchPill.addView(searchTextCol)
+            searchPill.addView(voiceIconBtn)
+            searchPill.addView(scanPillBtn)
+            addView(searchPill)
+
+            // Airbnb Horizontal Category Strip with Active Underline
+            if (activeTab == "Explore") {
+                val chips = listOf("All") + categories
+                val stripRow = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                }
+
+                chips.forEach { cat ->
+                    val active = selectedCategory == cat
+                    val tabItem = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        setPadding(20, 8, 20, 0)
+                        setOnClickListener {
+                            selectedCategory = cat
+                            render()
+                        }
+                    }
+
+                    tabItem.addView(TextView(this@MainActivity).apply {
+                        text = cat
+                        textSize = 13f
+                        setTypeface(typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
+                        setTextColor(if (active) ink else muted)
+                        setPadding(0, 0, 0, 10)
+                    })
+
+                    tabItem.addView(View(this@MainActivity).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            5
+                        )
+                        setBackgroundColor(if (active) ink else Color.TRANSPARENT)
+                    })
+
+                    stripRow.addView(tabItem)
+                }
+
+                addView(HorizontalScrollView(this@MainActivity).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(stripRow)
+                })
+            }
+
+            // Hairline Divider
+            addView(View(this@MainActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 2)
+                setBackgroundColor(borderColor)
+            })
+        }
+    }
+
+    private fun buildBudgetHeroCard(): LinearLayout {
         val totalSpent = entries.filter { it.kind.equals("expense", true) }.sumOf { it.amount }
         val totalIncome = entries.filter { it.kind.equals("income", true) }.sumOf { it.amount }
         val remaining = budget - totalSpent
         val ratio = if (budget > 0.0) min(1.0, totalSpent / budget) else 0.0
         val pct = (ratio * 100).toInt()
 
+        val cal = Calendar.getInstance()
+        val daysRemaining = max(1, cal.getActualMaximum(Calendar.DAY_OF_MONTH) - cal.get(Calendar.DAY_OF_MONTH) + 1)
+        val safeDaily = if (remaining > 0.0) remaining / daysRemaining else 0.0
+
         return cardContainer(paddingV = 24, paddingH = 26, bottomMargin = 20).apply {
             setOnClickListener { showEditBudgetDialog() }
 
-            addView(TextView(this@MainActivity).apply {
-                text = "MONTHLY BUDGET · $pct% USED"
-                textSize = 11f
+            val topRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+
+            topRow.addView(TextView(this@MainActivity).apply {
+                text = "Monthly Budget · $pct% used"
+                textSize = 12f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(muted)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
 
-            addView(TextView(this@MainActivity).apply {
-                text = currencyFormatter.format(budget)
-                textSize = 28f
+            topRow.addView(TextView(this@MainActivity).apply {
+                text = "Edit"
+                textSize = 12f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(ink)
-                setPadding(0, 4, 0, 12)
+            })
+            addView(topRow)
+
+            addView(TextView(this@MainActivity).apply {
+                text = if (remaining >= 0) {
+                    "${currencyFormatter.format(remaining)} left"
+                } else {
+                    "${currencyFormatter.format(abs(remaining))} over"
+                }
+                textSize = 28f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(if (remaining >= 0) ink else danger)
+                setPadding(0, 6, 0, 12)
             })
 
             val bar = ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -1140,74 +1348,38 @@ class MainActivity : Activity() {
                 progress = pct
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    22
+                    18
                 ).apply { bottomMargin = 14 }
             }
             addView(bar)
 
             addView(TextView(this@MainActivity).apply {
-                text = "Spent: ${currencyFormatter.format(totalSpent)}   ·   Income: ${currencyFormatter.format(totalIncome)}"
+                text = "Spent ${currencyFormatter.format(totalSpent)} of ${currencyFormatter.format(budget)} · Income ${currencyFormatter.format(totalIncome)}"
                 textSize = 13f
-                setTextColor(ink)
+                setTextColor(muted)
             })
 
-            addView(TextView(this@MainActivity).apply {
-                val msg = if (remaining >= 0) {
-                    "Remaining: ${currencyFormatter.format(remaining)}"
-                } else {
-                    "Exceeded by: ${currencyFormatter.format(abs(remaining))}"
-                }
-                text = msg
-                textSize = 14f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(if (remaining >= 0) green else danger)
-                setPadding(0, 6, 0, 0)
-            })
-        }
-    }
-
-    private fun buildCategoryFilterBar(): HorizontalScrollView {
-        val chips = listOf("All") + categories
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, 16)
-        }
-
-        chips.forEach { cat ->
-            val active = selectedCategory == cat
-            val chip = Button(this).apply {
-                text = cat
-                textSize = 12f
-                isAllCaps = false
-                setTextColor(if (active) Color.WHITE else ink)
-                background = GradientDrawable().apply {
-                    setColor(if (active) green else cardBg)
-                    cornerRadius = 32f
-                    if (!active) setStroke(2, borderColor)
-                }
-                setPadding(24, 10, 24, 10)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { rightMargin = 10 }
-                setOnClickListener {
-                    selectedCategory = cat
-                    render()
-                }
+            if (remaining > 0.0) {
+                addView(TextView(this@MainActivity).apply {
+                    text = "Safe daily pace: ${currencyFormatter.format(safeDaily)}/day for $daysRemaining days"
+                    textSize = 12f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(rausch)
+                    background = GradientDrawable().apply {
+                        setColor(rauschSoft)
+                        cornerRadius = 16f
+                    }
+                    setPadding(18, 10, 18, 10)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = 12 }
+                })
             }
-            row.addView(chip)
-        }
-
-        return HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(row)
         }
     }
 
     private fun buildEntriesList(): LinearLayout {
-        val kindOptions = listOf("All", "Expense", "Income")
-        val paymentOptions = listOf("All", "UPI", "Cash", "Card", "Camera OCR")
-
         val query = searchQuery.trim().lowercase(Locale.ROOT)
         val filtered = entries.filter { item ->
             val matchesCategory = selectedCategory == "All" ||
@@ -1234,147 +1406,66 @@ class MainActivity : Activity() {
 
         val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        container.addView(cardContainer(paddingV = 16, paddingH = 18, bottomMargin = 14).apply {
-            val searchRow = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = 10 }
-            }
+        val sectionHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(4, 0, 4, 14)
+        }
 
-            val searchInput = EditText(this@MainActivity).apply {
-                hint = "Search title, receipt #, notes..."
-                textSize = 13f
-                maxLines = 1
-                inputType = InputType.TYPE_CLASS_TEXT
-                setTextColor(ink)
-                setText(searchQuery)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    rightMargin = 8
-                }
-            }
-
-            val applySearchBtn = pillButton("Find", outlined = false) {
-                searchQuery = searchInput.text.toString()
-                render()
-            }
-
-            val clearBtn = pillButton("Reset", outlined = true) {
-                searchQuery = ""
-                selectedCategory = "All"
-                selectedKind = "All"
-                selectedPayment = "All"
-                render()
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { leftMargin = 6 }
-            }
-
-            searchRow.addView(searchInput)
-            searchRow.addView(applySearchBtn)
-            searchRow.addView(clearBtn)
-            addView(searchRow)
-
-            val dropdownRow = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-
-            val kindSpinner = Spinner(this@MainActivity).apply {
-                adapter = ArrayAdapter(
-                    this@MainActivity,
-                    android.R.layout.simple_spinner_dropdown_item,
-                    kindOptions
-                )
-                setSelection(kindOptions.indexOf(selectedKind).coerceAtLeast(0))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    rightMargin = 8
-                }
-                onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                    override fun onItemSelected(
-                        parent: AdapterView<*>?,
-                        view: View?,
-                        position: Int,
-                        id: Long
-                    ) {
-                        val chosen = kindOptions[position]
-                        if (chosen != selectedKind) {
-                            selectedKind = chosen
-                            render()
-                        }
-                    }
-
-                    override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-                }
-            }
-
-            val paymentSpinner = Spinner(this@MainActivity).apply {
-                adapter = ArrayAdapter(
-                    this@MainActivity,
-                    android.R.layout.simple_spinner_dropdown_item,
-                    paymentOptions
-                )
-                setSelection(paymentOptions.indexOf(selectedPayment).coerceAtLeast(0))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                    override fun onItemSelected(
-                        parent: AdapterView<*>?,
-                        view: View?,
-                        position: Int,
-                        id: Long
-                    ) {
-                        val chosen = paymentOptions[position]
-                        if (chosen != selectedPayment) {
-                            selectedPayment = chosen
-                            render()
-                        }
-                    }
-
-                    override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-                }
-            }
-
-            dropdownRow.addView(kindSpinner)
-            dropdownRow.addView(paymentSpinner)
-            addView(dropdownRow)
-        })
-
-        container.addView(TextView(this).apply {
-            text = "Transactions (${filtered.size})"
-            textSize = 17f
+        sectionHeader.addView(TextView(this).apply {
+            text = "Recent activity (${filtered.size})"
+            textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(ink)
-            setPadding(0, 0, 0, 12)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
 
+        sectionHeader.addView(TextView(this).apply {
+            text = "Export CSV"
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(ink)
+            setOnClickListener { exportEntriesToCsv() }
+        })
+        container.addView(sectionHeader)
+
         if (filtered.isEmpty()) {
-            container.addView(cardContainer(paddingV = 26, paddingH = 26, bottomMargin = 14).apply {
+            container.addView(cardContainer(paddingV = 28, paddingH = 26, bottomMargin = 14).apply {
                 addView(TextView(this@MainActivity).apply {
-                    text = if (entries.isEmpty()) "No entries yet" else "No matching entries"
-                    textSize = 15f
+                    text = if (entries.isEmpty()) "No receipts or expenses yet" else "No exact matches"
+                    textSize = 16f
                     setTypeface(typeface, Typeface.BOLD)
                     setTextColor(ink)
                 })
                 addView(TextView(this@MainActivity).apply {
                     text = if (entries.isEmpty()) {
-                        "Tap + Add, Quick AI Add, or Scan Doc (OCR) to record your first entry."
+                        "Tap Scan, Mic, or + Add below to record your first receipt or UPI payment."
                     } else {
-                        "Adjust your search or category/kind/payment filters, or tap Reset."
+                        "Try clearing your search or category filters to see all transactions."
                     }
                     textSize = 13f
                     setTextColor(muted)
-                    setPadding(0, 6, 0, 0)
+                    setPadding(0, 6, 0, 16)
+                })
+                addView(primaryButton(
+                    if (entries.isEmpty()) "+ Add your first entry" else "Clear all filters"
+                ) {
+                    if (entries.isEmpty()) {
+                        showAddActionSheet()
+                    } else {
+                        searchQuery = ""
+                        selectedCategory = "All"
+                        selectedKind = "All"
+                        selectedPayment = "All"
+                        render()
+                    }
                 })
             })
             return container
         }
 
         filtered.forEach { item ->
-            val row = cardContainer(paddingV = 18, paddingH = 22, bottomMargin = 12).apply {
+            val row = cardContainer(paddingV = 20, paddingH = 22, bottomMargin = 14).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setOnClickListener { showEntryActionsDialog(item) }
@@ -1404,15 +1495,15 @@ class MainActivity : Activity() {
                 text = meta
                 textSize = 12f
                 setTextColor(muted)
-                setPadding(0, 3, 0, 0)
+                setPadding(0, 4, 0, 0)
             })
 
             val isIncome = item.kind.equals("income", ignoreCase = true)
             val amtView = TextView(this).apply {
-                text = if (isIncome) "+${currencyFormatter.format(item.amount)}" else "-${currencyFormatter.format(item.amount)}"
+                text = if (isIncome) "+${currencyFormatter.format(item.amount)}" else currencyFormatter.format(item.amount)
                 textSize = 15f
                 setTypeface(typeface, Typeface.BOLD)
-                setTextColor(if (isIncome) green else ink)
+                setTextColor(if (isIncome) incomeGreen else ink)
             }
 
             row.addView(leftCol)
@@ -1441,39 +1532,39 @@ class MainActivity : Activity() {
 
             addView(cardContainer(paddingV = 22, paddingH = 24, bottomMargin = 18).apply {
                 addView(TextView(this@MainActivity).apply {
-                    text = "USAGE & SPEND ANALYTICS"
+                    text = "SPEND INSIGHTS"
                     textSize = 11f
                     setTypeface(typeface, Typeface.BOLD)
                     setTextColor(muted)
                 })
                 addView(TextView(this@MainActivity).apply {
-                    text = "Total Logged: ${entries.size} · OCR Scans: $ocrCount"
-                    textSize = 16f
+                    text = "${entries.size} entries · $ocrCount OCR scans"
+                    textSize = 18f
                     setTypeface(typeface, Typeface.BOLD)
                     setTextColor(ink)
-                    setPadding(0, 8, 0, 6)
+                    setPadding(0, 6, 0, 6)
                 })
                 addView(TextView(this@MainActivity).apply {
-                    text = "Average Expense: ${currencyFormatter.format(avgExpense)}"
+                    text = "Average expense: ${currencyFormatter.format(avgExpense)}"
                     textSize = 14f
-                    setTextColor(green)
+                    setTextColor(rausch)
                     setTypeface(typeface, Typeface.BOLD)
                 })
             })
 
             addView(TextView(this@MainActivity).apply {
-                text = "Spend by Category"
-                textSize = 17f
+                text = "Breakdown by category"
+                textSize = 18f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(ink)
-                setPadding(0, 0, 0, 12)
+                setPadding(4, 0, 4, 14)
             })
 
             byCategory.forEach { (cat, sum) ->
                 val pct = if (totalExpense > 0.0) ((sum / totalExpense) * 100).toInt() else 0
                 val barPct = ((sum / maxCatSpend) * 100).toInt()
 
-                addView(cardContainer(paddingV = 16, paddingH = 20, bottomMargin = 12).apply {
+                addView(cardContainer(paddingV = 18, paddingH = 22, bottomMargin = 12).apply {
                     val topRow = LinearLayout(this@MainActivity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
@@ -1489,7 +1580,7 @@ class MainActivity : Activity() {
                         text = "${currencyFormatter.format(sum)} ($pct%)"
                         textSize = 13f
                         setTypeface(typeface, Typeface.BOLD)
-                        setTextColor(if (sum > 0.0) green else muted)
+                        setTextColor(if (sum > 0.0) ink else muted)
                     })
                     addView(topRow)
 
@@ -1498,11 +1589,135 @@ class MainActivity : Activity() {
                         progress = barPct
                         layoutParams = LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
-                            16
-                        ).apply { topMargin = 8 }
+                            14
+                        ).apply { topMargin = 10 }
                     })
                 })
             }
+        }
+    }
+
+    private fun buildCoachSection(): LinearLayout {
+        val expenses = entries.filter { it.kind.equals("expense", ignoreCase = true) }
+        val totalSpent = expenses.sumOf { it.amount }
+        val remaining = budget - totalSpent
+        val avgExpense = if (expenses.isNotEmpty()) totalSpent / expenses.size else 0.0
+
+        val topCategory = categories
+            .map { cat -> cat to expenses.filter { it.category.equals(cat, true) }.sumOf { it.amount } }
+            .maxByOrNull { it.second }
+
+        val cal = Calendar.getInstance()
+        val daysRemaining = max(1, cal.getActualMaximum(Calendar.DAY_OF_MONTH) - cal.get(Calendar.DAY_OF_MONTH) + 1)
+        val safeDailySpend = if (remaining > 0.0) remaining / daysRemaining else 0.0
+
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+
+            addView(cardContainer(paddingV = 24, paddingH = 24, bottomMargin = 16).apply {
+                addView(TextView(this@MainActivity).apply {
+                    text = "SPENDWISE AI COACH"
+                    textSize = 11f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(rausch)
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = if (remaining >= 0.0) {
+                        "You're on track with ${currencyFormatter.format(remaining)} left"
+                    } else {
+                        "You've exceeded your budget by ${currencyFormatter.format(abs(remaining))}"
+                    }
+                    textSize = 18f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(ink)
+                    setPadding(0, 8, 0, 10)
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = if (remaining >= 0.0) {
+                        "Keep daily spend under ${currencyFormatter.format(safeDailySpend)} for the remaining $daysRemaining days."
+                    } else {
+                        "Pause discretionary categories and review high-value bills below."
+                    }
+                    textSize = 13f
+                    setTextColor(muted)
+                })
+            })
+
+            addView(cardContainer(paddingV = 20, paddingH = 24, bottomMargin = 16).apply {
+                addView(TextView(this@MainActivity).apply {
+                    text = "Spending highlights"
+                    textSize = 15f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(ink)
+                })
+                addView(TextView(this@MainActivity).apply {
+                    val topLine = if (topCategory != null && topCategory.second > 0.0) {
+                        "• Highest spend: ${topCategory.first} (${currencyFormatter.format(topCategory.second)})"
+                    } else {
+                        "• Highest spend: No category expenses yet"
+                    }
+                    text = "$topLine\n• Average expense: ${currencyFormatter.format(avgExpense)}"
+                    textSize = 13f
+                    setTextColor(muted)
+                    setPadding(0, 8, 0, 16)
+                })
+                addView(primaryButton("Log via AI sentence") { showQuickAiEntryDialog() })
+            })
+        }
+    }
+
+    private fun buildAirbnbBottomNav(): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(page)
+
+            // Top hairline border
+            addView(View(this@MainActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 2)
+                setBackgroundColor(borderColor)
+            })
+
+            val navRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(8, 12, 8, 4)
+            }
+
+            val tabs = listOf("Explore", "Insights", "Coach")
+            tabs.forEach { tab ->
+                val active = activeTab == tab
+                val tabBtn = TextView(this@MainActivity).apply {
+                    text = tab
+                    textSize = 13f
+                    gravity = Gravity.CENTER
+                    setTypeface(typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
+                    setTextColor(if (active) rausch else muted)
+                    setPadding(12, 16, 12, 16)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    setOnClickListener {
+                        activeTab = tab
+                        render()
+                    }
+                }
+                navRow.addView(tabBtn)
+            }
+
+            val addCta = Button(this@MainActivity).apply {
+                text = "+ Add"
+                textSize = 13f
+                isAllCaps = false
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    setColor(rausch)
+                    cornerRadius = 40f
+                }
+                setPadding(30, 14, 30, 14)
+                setOnClickListener { showAddActionSheet() }
+            }
+
+            navRow.addView(addCta)
+            addView(navRow)
         }
     }
 
@@ -1511,9 +1726,10 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(cardBg)
-                cornerRadius = 22f
+                cornerRadius = 24f
                 setStroke(2, borderColor)
             }
+            elevation = 3f
             setPadding(paddingH, paddingV, paddingH, paddingV)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1524,18 +1740,18 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun pillButton(label: String, outlined: Boolean, onClick: () -> Unit): Button {
+    private fun primaryButton(label: String, onClick: () -> Unit): Button {
         return Button(this).apply {
             text = label
             textSize = 13f
             isAllCaps = false
-            setTextColor(if (outlined) green else Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
-                setColor(if (outlined) softGreen else green)
-                cornerRadius = 22f
-                if (outlined) setStroke(2, green)
+                setColor(rausch)
+                cornerRadius = 18f
             }
-            setPadding(24, 12, 24, 12)
+            setPadding(28, 14, 28, 14)
             setOnClickListener { onClick() }
         }
     }
