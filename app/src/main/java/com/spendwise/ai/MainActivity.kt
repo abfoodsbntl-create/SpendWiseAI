@@ -23,6 +23,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -477,22 +478,6 @@ class MainActivity : Activity() {
             paymentMethod = paymentMethod,
             description = text
         )
-    }
-
-    private fun showScanDocOptionsDialog() {
-        val options = arrayOf("Take Photo with Camera", "Choose Image from Gallery")
-        activeDialog?.dismiss()
-        activeDialog = AlertDialog.Builder(this)
-            .setTitle("Scan Receipt (OCR)")
-            .setItems(options) { _, which ->
-                if (which == 0) {
-                    ensureCameraPermissionAndLaunch()
-                } else {
-                    launchReceiptPicker()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
     private fun launchCameraCapture() {
@@ -1166,7 +1151,7 @@ class MainActivity : Activity() {
         }
 
         status = TextView(this).apply {
-            text = "Ready · Tap + Add to scan, speak, or log"
+            text = "Ready · Tap Voice, Scan, or + Add"
             textSize = 12f
             setTextColor(muted)
             setPadding(4, 0, 4, 14)
@@ -1194,6 +1179,68 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(page)
 
+            // 1. App Logo on Top
+            val brandRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 12 }
+            }
+
+            val logoView = ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_spendwise_red_logo)
+                contentDescription = "SpendWise AI logo"
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = GradientDrawable().apply {
+                    setColor(rausch)
+                    cornerRadius = 24f
+                }
+                clipToOutline = true
+                layoutParams = LinearLayout.LayoutParams(92, 92).apply {
+                    rightMargin = 16
+                }
+            }
+
+            val titleCol = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            titleCol.addView(TextView(this@MainActivity).apply {
+                text = "SpendWise AI"
+                textSize = 19f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(ink)
+            })
+
+            titleCol.addView(TextView(this@MainActivity).apply {
+                text = "Smart INR expense & receipt tracker"
+                textSize = 12f
+                setTextColor(muted)
+            })
+
+            val addTopBtn = Button(this@MainActivity).apply {
+                text = "+ Add"
+                textSize = 12f
+                isAllCaps = false
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(rausch)
+                background = GradientDrawable().apply {
+                    setColor(rauschSoft)
+                    cornerRadius = 36f
+                }
+                setPadding(24, 10, 24, 10)
+                setOnClickListener { showAddActionSheet() }
+            }
+
+            brandRow.addView(logoView)
+            brandRow.addView(titleCol)
+            brandRow.addView(addTopBtn)
+            addView(brandRow)
+
+            // 2. Search & Filter Pill
             val searchPill = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1203,21 +1250,21 @@ class MainActivity : Activity() {
                     setStroke(2, borderColor)
                 }
                 elevation = 8f
-                setPadding(28, 14, 14, 14)
+                setPadding(28, 14, 24, 14)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = 14 }
+                ).apply { bottomMargin = 12 }
+                setOnClickListener { showSearchAndFilterSheet() }
             }
 
             val searchTextCol = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener { showSearchAndFilterSheet() }
             }
 
             searchTextCol.addView(TextView(this@MainActivity).apply {
-                text = if (searchQuery.isBlank()) "Where did your money go?" else "\"$searchQuery\""
+                text = if (searchQuery.isBlank()) "Search merchant, bill #, or notes" else "\"$searchQuery\""
                 textSize = 14f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(ink)
@@ -1227,7 +1274,7 @@ class MainActivity : Activity() {
                 selectedCategory.takeIf { it != "All" },
                 selectedKind.takeIf { it != "All" },
                 selectedPayment.takeIf { it != "All" }
-            ).joinToString(" · ").ifBlank { "Any category · Any payment · Tap to filter" }
+            ).joinToString(" · ").ifBlank { "All categories · All payments · Tap to filter" }
 
             searchTextCol.addView(TextView(this@MainActivity).apply {
                 text = activeFilterSummary
@@ -1236,44 +1283,10 @@ class MainActivity : Activity() {
                 setPadding(0, 2, 0, 0)
             })
 
-            val voiceIconBtn = Button(this@MainActivity).apply {
-                text = "Mic"
-                textSize = 12f
-                isAllCaps = false
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(ink)
-                background = GradientDrawable().apply {
-                    setColor(surface)
-                    cornerRadius = 48f
-                    setStroke(2, borderColor)
-                }
-                setPadding(22, 12, 22, 12)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { rightMargin = 8 }
-                setOnClickListener { ensureMicPermissionAndStartVoice() }
-            }
-
-            val scanPillBtn = Button(this@MainActivity).apply {
-                text = "Scan"
-                textSize = 12f
-                isAllCaps = false
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                background = GradientDrawable().apply {
-                    setColor(rausch)
-                    cornerRadius = 48f
-                }
-                setPadding(26, 12, 26, 12)
-                setOnClickListener { showScanDocOptionsDialog() }
-            }
-
             searchPill.addView(searchTextCol)
-            searchPill.addView(voiceIconBtn)
-            searchPill.addView(scanPillBtn)
             addView(searchPill)
 
+            // 3. Category Strip
             if (activeTab == "Explore") {
                 val chips = listOf("All") + categories
                 val stripRow = LinearLayout(this@MainActivity).apply {
@@ -1315,6 +1328,82 @@ class MainActivity : Activity() {
                     isHorizontalScrollBarEnabled = false
                     addView(stripRow)
                 })
+
+                addView(View(this@MainActivity).apply {
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 2)
+                    setBackgroundColor(borderColor)
+                })
+
+                // 4. Below Categories: Mic & Camera Icon Triggers
+                val quickCaptureRow = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = 12; bottomMargin = 4 }
+                }
+
+                val micIconBtn = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                    background = GradientDrawable().apply {
+                        setColor(surface)
+                        cornerRadius = 40f
+                        setStroke(2, borderColor)
+                    }
+                    setPadding(22, 14, 22, 14)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        rightMargin = 10
+                    }
+                    setOnClickListener { ensureMicPermissionAndStartVoice() }
+                }
+
+                micIconBtn.addView(ImageView(this@MainActivity).apply {
+                    setImageResource(android.R.drawable.ic_btn_speak_now)
+                    contentDescription = "Voice entry mic"
+                    setColorFilter(ink)
+                    layoutParams = LinearLayout.LayoutParams(44, 44).apply { rightMargin = 12 }
+                })
+
+                micIconBtn.addView(TextView(this@MainActivity).apply {
+                    text = "Voice (Mic)"
+                    textSize = 13f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(ink)
+                })
+
+                val cameraIconBtn = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                    background = GradientDrawable().apply {
+                        setColor(rausch)
+                        cornerRadius = 40f
+                    }
+                    setPadding(22, 14, 22, 14)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        leftMargin = 10
+                    }
+                    setOnClickListener { ensureCameraPermissionAndLaunch() }
+                }
+
+                cameraIconBtn.addView(ImageView(this@MainActivity).apply {
+                    setImageResource(android.R.drawable.ic_menu_camera)
+                    contentDescription = "Camera receipt scan"
+                    setColorFilter(Color.WHITE)
+                    layoutParams = LinearLayout.LayoutParams(44, 44).apply { rightMargin = 12 }
+                })
+
+                cameraIconBtn.addView(TextView(this@MainActivity).apply {
+                    text = "Scan (Camera)"
+                    textSize = 13f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                })
+
+                quickCaptureRow.addView(micIconBtn)
+                quickCaptureRow.addView(cameraIconBtn)
+                addView(quickCaptureRow)
             }
 
             addView(View(this@MainActivity).apply {
@@ -1467,7 +1556,7 @@ class MainActivity : Activity() {
                 })
                 addView(TextView(this@MainActivity).apply {
                     text = if (entries.isEmpty()) {
-                        "Tap Scan, Mic, or + Add below to record your first receipt or UPI payment."
+                        "Tap Voice, Scan, or + Add below to record your first receipt or UPI payment."
                     } else {
                         "Try clearing your search or category filters to see all transactions."
                     }
