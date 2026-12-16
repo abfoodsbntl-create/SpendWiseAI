@@ -313,7 +313,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // --- Unified Airbnb Action Sheet (+ Add / Scan / Voice / AI) ---
     private fun showAddActionSheet() {
         val options = arrayOf(
             "Scan Receipt (Camera OCR)",
@@ -472,7 +471,8 @@ class MainActivity : Activity() {
 
     private fun launchCameraCapture() {
         try {
-            val scanDir = File(cacheDir, "receipt_scans").apply { mkdirs() }
+            // Matches <cache-path name="receipt_capture" path="receipts/" />
+            val scanDir = File(cacheDir, "receipts").apply { mkdirs() }
             val photoFile = File(scanDir, "receipt_${System.currentTimeMillis()}.jpg")
             pendingCameraFile = photoFile
 
@@ -486,6 +486,17 @@ class MainActivity : Activity() {
             }
 
             val resolvedActivities = packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            if (resolvedActivities.isEmpty()) {
+                revokeUriPermission(
+                    photoUri,
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+                pendingCameraUri = null
+                updateStatus("No camera app found; opening gallery instead")
+                launchReceiptPicker()
+                return
+            }
+
             for (resolved in resolvedActivities) {
                 val pkg = resolved.activityInfo.packageName
                 grantUriPermission(
@@ -515,7 +526,7 @@ class MainActivity : Activity() {
 
     private fun saveBitmapToCache(bitmap: Bitmap): File? {
         return try {
-            val scanDir = File(cacheDir, "receipt_scans").apply { mkdirs() }
+            val scanDir = File(cacheDir, "receipts").apply { mkdirs() }
             val file = File(scanDir, "receipt_thumb_${System.currentTimeMillis()}.jpg")
             FileOutputStream(file).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
@@ -1103,7 +1114,6 @@ class MainActivity : Activity() {
             .show()
     }
 
-    // --- Airbnb Flow Layout ---
     private fun render() {
         val shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1115,10 +1125,8 @@ class MainActivity : Activity() {
         }
         applySafeInsets(shell)
 
-        // Sticky Top Airbnb Search Pill + Category Strip
         shell.addView(buildAirbnbTopHeader())
 
-        // Scrollable Main Feed
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1151,8 +1159,6 @@ class MainActivity : Activity() {
 
         scroll.addView(feed)
         shell.addView(scroll)
-
-        // Airbnb-style Bottom Navigation Bar with Rausch Primary Action
         shell.addView(buildAirbnbBottomNav())
 
         setContentView(shell)
@@ -1163,7 +1169,6 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(page)
 
-            // Floating Search Pill + Quick Scan Action
             val searchPill = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1244,7 +1249,6 @@ class MainActivity : Activity() {
             searchPill.addView(scanPillBtn)
             addView(searchPill)
 
-            // Airbnb Horizontal Category Strip with Active Underline
             if (activeTab == "Explore") {
                 val chips = listOf("All") + categories
                 val stripRow = LinearLayout(this@MainActivity).apply {
@@ -1288,7 +1292,6 @@ class MainActivity : Activity() {
                 })
             }
 
-            // Hairline Divider
             addView(View(this@MainActivity).apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 2)
                 setBackgroundColor(borderColor)
@@ -1699,7 +1702,6 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(page)
 
-            // Top hairline border
             addView(View(this@MainActivity).apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 2)
                 setBackgroundColor(borderColor)
