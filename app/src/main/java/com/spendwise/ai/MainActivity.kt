@@ -2,6 +2,7 @@ package com.spendwise.ai
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.DatePickerDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -825,6 +826,9 @@ class MainActivity : Activity() {
     private fun showEntryActionsDialog(entry: Entry) {
         val details = buildString {
             append("${entry.title.ifBlank { entry.category }} · ${currencyFormatter.format(entry.amount)}")
+            if (entry.date > 0L) {
+                append("\nDate: ${dateFormatter.format(Date(entry.date))}")
+            }
             if (entry.receiptNumber.isNotBlank()) {
                 append("\nReceipt: ${entry.receiptNumber}")
             }
@@ -892,12 +896,76 @@ class MainActivity : Activity() {
             setText(prefill?.description.orEmpty())
         }
 
+        val todayEndMillis = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
+        }.timeInMillis
+
+        var selectedDateMillis = (prefill?.date ?: System.currentTimeMillis()).coerceAtMost(todayEndMillis)
+
+        val dateRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 18, 0, 8)
+        }
+
+        val dateLabel = TextView(this).apply {
+            text = "Date: ${dateFormatter.format(Date(selectedDateMillis))}"
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(ink)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val pickDateBtn = Button(this).apply {
+            text = "Calendar"
+            textSize = 12f
+            isAllCaps = false
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(rausch)
+            background = GradientDrawable().apply {
+                setColor(rauschSoft)
+                cornerRadius = 24f
+            }
+            setPadding(22, 8, 22, 8)
+            setOnClickListener {
+                val cal = Calendar.getInstance().apply { timeInMillis = selectedDateMillis }
+                val dialog = DatePickerDialog(
+                    this@MainActivity,
+                    { _, year, month, dayOfMonth ->
+                        val chosen = Calendar.getInstance().apply {
+                            set(Calendar.YEAR, year)
+                            set(Calendar.MONTH, month)
+                            set(Calendar.DAY_OF_MONTH, dayOfMonth)
+                            set(Calendar.HOUR_OF_DAY, 12)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis
+                        selectedDateMillis = min(chosen, System.currentTimeMillis())
+                        dateLabel.text = "Date: ${dateFormatter.format(Date(selectedDateMillis))}"
+                    },
+                    cal.get(Calendar.YEAR),
+                    cal.get(Calendar.MONTH),
+                    cal.get(Calendar.DAY_OF_MONTH)
+                )
+                dialog.datePicker.maxDate = System.currentTimeMillis()
+                dialog.show()
+            }
+        }
+
+        dateRow.addView(dateLabel)
+        dateRow.addView(pickDateBtn)
+
         form.addView(titleInput)
         form.addView(amountInput)
         form.addView(categorySpinner)
         form.addView(kindSpinner)
         form.addView(paymentInput)
         form.addView(notesInput)
+        form.addView(dateRow)
 
         val dialogTitle = when {
             editingEntryId != null -> "Edit Entry"
@@ -925,7 +993,7 @@ class MainActivity : Activity() {
                     amount = amount,
                     category = categorySpinner.selectedItem.toString(),
                     kind = kindSpinner.selectedItem.toString(),
-                    date = prefill?.date ?: System.currentTimeMillis(),
+                    date = min(selectedDateMillis, System.currentTimeMillis()),
                     receiptNumber = prefill?.receiptNumber.orEmpty(),
                     subtotal = prefill?.subtotal,
                     taxAmount = prefill?.taxAmount,
