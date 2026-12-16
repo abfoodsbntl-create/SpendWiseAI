@@ -1465,15 +1465,21 @@ class MainActivity : Activity() {
         }
 
         filtered.forEach { item ->
-            val row = cardContainer(paddingV = 20, paddingH = 22, bottomMargin = 14).apply {
+            val isIncome = item.kind.equals("income", ignoreCase = true)
+
+            val row = cardContainer(paddingV = 18, paddingH = 20, bottomMargin = 14).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setOnClickListener { showEntryActionsDialog(item) }
             }
 
+            val badge = buildCategoryMonogramBadge(item.category, isIncome)
+
             val leftCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = 12
+                }
             }
 
             leftCol.addView(TextView(this).apply {
@@ -1498,7 +1504,6 @@ class MainActivity : Activity() {
                 setPadding(0, 4, 0, 0)
             })
 
-            val isIncome = item.kind.equals("income", ignoreCase = true)
             val amtView = TextView(this).apply {
                 text = if (isIncome) "+${currencyFormatter.format(item.amount)}" else currencyFormatter.format(item.amount)
                 textSize = 15f
@@ -1506,6 +1511,7 @@ class MainActivity : Activity() {
                 setTextColor(if (isIncome) incomeGreen else ink)
             }
 
+            row.addView(badge)
             row.addView(leftCol)
             row.addView(amtView)
             container.addView(row)
@@ -1553,7 +1559,7 @@ class MainActivity : Activity() {
             })
 
             addView(TextView(this@MainActivity).apply {
-                text = "Breakdown by category"
+                text = "Breakdown by category (tap to filter)"
                 textSize = 18f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(ink)
@@ -1564,7 +1570,26 @@ class MainActivity : Activity() {
                 val pct = if (totalExpense > 0.0) ((sum / totalExpense) * 100).toInt() else 0
                 val barPct = ((sum / maxCatSpend) * 100).toInt()
 
-                addView(cardContainer(paddingV = 18, paddingH = 22, bottomMargin = 12).apply {
+                addView(cardContainer(paddingV = 18, paddingH = 20, bottomMargin = 12).apply {
+                    setOnClickListener {
+                        selectedCategory = cat
+                        activeTab = "Explore"
+                        render()
+                        updateStatus("Filtered to $cat")
+                    }
+
+                    val outerRow = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+
+                    outerRow.addView(buildCategoryMonogramBadge(cat, isIncome = false))
+
+                    val rightCol = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+
                     val topRow = LinearLayout(this@MainActivity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
@@ -1582,9 +1607,9 @@ class MainActivity : Activity() {
                         setTypeface(typeface, Typeface.BOLD)
                         setTextColor(if (sum > 0.0) ink else muted)
                     })
-                    addView(topRow)
+                    rightCol.addView(topRow)
 
-                    addView(ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    rightCol.addView(ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
                         max = 100
                         progress = barPct
                         layoutParams = LinearLayout.LayoutParams(
@@ -1592,6 +1617,9 @@ class MainActivity : Activity() {
                             14
                         ).apply { topMargin = 10 }
                     })
+
+                    outerRow.addView(rightCol)
+                    addView(outerRow)
                 })
             }
         }
@@ -1736,6 +1764,49 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 this.bottomMargin = bottomMargin
+            }
+        }
+    }
+
+    private fun categoryBadgeStyle(category: String, isIncome: Boolean): Pair<Int, Int> {
+        if (isIncome) {
+            return Color.rgb(230, 246, 236) to incomeGreen
+        }
+        return when (category.lowercase(Locale.US)) {
+            "food" -> Color.rgb(255, 240, 243) to rausch
+            "transport" -> Color.rgb(235, 243, 255) to Color.rgb(24, 90, 188)
+            "shopping" -> Color.rgb(245, 238, 255) to Color.rgb(110, 44, 180)
+            "bills" -> Color.rgb(255, 244, 229) to Color.rgb(184, 98, 0)
+            "health" -> Color.rgb(230, 247, 244) to Color.rgb(0, 122, 110)
+            "entertainment" -> Color.rgb(253, 237, 246) to Color.rgb(184, 34, 115)
+            else -> surface to ink
+        }
+    }
+
+    private fun buildCategoryMonogramBadge(category: String, isIncome: Boolean): TextView {
+        val (bgTint, fgColor) = categoryBadgeStyle(category, isIncome)
+        val monogram = if (isIncome) {
+            "IN"
+        } else {
+            category.trim()
+                .take(2)
+                .uppercase(Locale.US)
+                .ifBlank { "TX" }
+        }
+
+        return TextView(this).apply {
+            text = monogram
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(fgColor)
+            background = GradientDrawable().apply {
+                setColor(bgTint)
+                cornerRadius = 28f
+                setStroke(2, borderColor)
+            }
+            layoutParams = LinearLayout.LayoutParams(108, 108).apply {
+                rightMargin = 20
             }
         }
     }
