@@ -1221,23 +1221,8 @@ class MainActivity : Activity() {
                 setTextColor(muted)
             })
 
-            val addTopBtn = Button(this@MainActivity).apply {
-                text = "+ Add"
-                textSize = 12f
-                isAllCaps = false
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(rausch)
-                background = GradientDrawable().apply {
-                    setColor(rauschSoft)
-                    cornerRadius = 36f
-                }
-                setPadding(24, 10, 24, 10)
-                setOnClickListener { showAddActionSheet() }
-            }
-
             brandRow.addView(logoView)
             brandRow.addView(titleCol)
-            brandRow.addView(addTopBtn)
             addView(brandRow)
 
             // 2. Search & Filter Pill
