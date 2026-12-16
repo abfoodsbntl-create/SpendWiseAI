@@ -471,8 +471,8 @@ class MainActivity : Activity() {
 
     private fun launchCameraCapture() {
         try {
-            // Matches <cache-path name="receipt_capture" path="receipts/" />
-            val scanDir = File(cacheDir, "receipts").apply { mkdirs() }
+            // Matches <cache-path name="receipt_scans" path="receipt_scans/" />
+            val scanDir = File(cacheDir, "receipt_scans").apply { mkdirs() }
             val photoFile = File(scanDir, "receipt_${System.currentTimeMillis()}.jpg")
             pendingCameraFile = photoFile
 
@@ -526,7 +526,7 @@ class MainActivity : Activity() {
 
     private fun saveBitmapToCache(bitmap: Bitmap): File? {
         return try {
-            val scanDir = File(cacheDir, "receipts").apply { mkdirs() }
+            val scanDir = File(cacheDir, "receipt_scans").apply { mkdirs() }
             val file = File(scanDir, "receipt_thumb_${System.currentTimeMillis()}.jpg")
             FileOutputStream(file).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
