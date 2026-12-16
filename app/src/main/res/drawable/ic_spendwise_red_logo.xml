@@ -15,10 +15,8 @@
         android:fillColor="#FFFFFF"
         android:pathData="M54,28 A26,26 0 1,0 80,54 A26,26 0 0,0 54,28 Z M54,36 A18,18 0 1,1 36,54 A18,18 0 0,1 54,36 Z" />
 
-    <!-- Inner Rupee / Spend Dot Accent -->
-    <circle
-        android:cx="54"
-        android:cy="54"
-        android:r="7"
-        android:fillColor="#FFFFFF" />
+    <!-- Inner Spend Dot Accent (drawn as path arc for VectorDrawable) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,47 A7,7 0 1,0 61,54 A7,7 0 0,0 54,47 Z" />
 </vector>
